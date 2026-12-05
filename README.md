@@ -146,7 +146,7 @@ The Compose service uses the published image. To test changes to the local `Dock
 5. Initializes `/data/brain` as Git and points the default database source to it.
 6. Runs either the classic auto-commit watcher or managed sync mode.
 7. Periodically syncs and embeds stale content when an embedding key is available.
-8. Optionally starts autopilot. If autopilot does not own the worker, starts `gbrain jobs work`.
+8. Starts one `gbrain jobs work` worker independently. When enabled, autopilot runs with `--no-worker` and only dispatches jobs to the queue.
 9. Runs `gbrain serve --http --port 7333 --bind 0.0.0.0` in the foreground.
 
 Initialization commands that are safe to repeat are intentionally tolerant of non-zero exits so an existing installation can restart.

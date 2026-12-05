@@ -42,7 +42,7 @@ The implementation must preserve these invariants.
 8. `gbrain init` must keep the existing first-run versus migration-only behavior. Embedding configuration and paid-run preapproval must still be applied after init.
 9. Classic mode runs the auto-commit watcher and classic repository sync. Managed mode never starts auto-commit and uses `gbrain sync --source <id> --no-pull`.
 10. A sync, refresh, or embed failure must not stop future sync cycles.
-11. Autopilot failure must not stop startup. When no autopilot launch succeeds, the standalone jobs worker must run.
+11. Autopilot failure must not stop startup. The independent jobs worker always runs, regardless of autopilot state.
 12. An operator autopilot pause must survive restart and must not be automatically resumed.
 13. Managed mode may only report `git_durability`; it must never change it.
 14. `docker exec` does not inherit s6 container environment. SSH and access required by interactive commands must not rely solely on `with-contenv` state.
@@ -60,11 +60,11 @@ Before editing, inspect the complete current behavior in `entrypoint.sh` and pro
 | Git repository initialization and global Git config | `cont-init.d/30-git-repo` | target uid |
 | SSH runtime key/config preparation and remote tracking | `cont-init.d/35-ssh` | root for system config; target uid for key/Git operations |
 | Source local-path handling | `cont-init.d/40-source` | target uid |
-| Autopilot installation and launch | `cont-init.d/50-autopilot-install` | target uid |
+| Autopilot metadata/env preparation | `cont-init.d/50-autopilot-install` | target uid |
 | Managed writer durability status report | `cont-init.d/60-writer-report` | target uid |
 | Classic auto-commit watcher | `services.d/autocommit` | target uid |
 | Refresh, sync, and stale embedding cycle | `services.d/sync-loop` | target uid |
-| Fallback standalone jobs worker | `services.d/job-worker` | target uid |
+| Independent jobs worker | `services.d/job-worker` | target uid |
 | MCP HTTP server | `services.d/serve` | target uid |
 
 Record the exact log messages and tolerated non-zero exit paths where they are operationally useful. Do not silently turn a tolerated legacy error into a fatal s6 init failure.
@@ -137,7 +137,7 @@ Place shared shell behavior in `rootfs/etc/gbrain/lib.sh`:
 
 `as_user` must run directly for uid 0 and use `s6-applyuidgid` for a non-root target. It must preserve the necessary environment while ensuring gbrain/Git-created files are target-owned.
 
-Use s6 environment files only for state needed by init and supervised processes, for example `PUID`, `PGID`, `HOME`, `BRAIN_DIR`, `GBRAIN_MODE`, `GBRAIN_SOURCE_ID`, refresh enablement, sync interval, and embed cap. Keep runtime-only ownership state such as `autopilot-owned` in `/run/gbrain`.
+Use s6 environment files only for state needed by init and supervised processes, for example `PUID`, `PGID`, `HOME`, `BRAIN_DIR`, `GBRAIN_MODE`, `GBRAIN_SOURCE_ID`, refresh enablement, sync interval, and embed cap. No worker ownership state is needed: the job worker always runs independently.
 
 ## Phase 3: Implement Root Identity Initialization
 
@@ -216,16 +216,13 @@ Run as the target uid and preserve all legacy safety behavior.
 1. Require an embedding key when `AUTOPILOT_ENABLED=true`.
 2. Remove stale persistent `autopilot.lock` and `autopilot.pid` at each new container boot.
 3. Rotate `autopilot.log` and keep the newest five historical files.
-4. Run `gbrain autopilot --install --yes --no-inject --brain host`.
-5. Parse `Start script:` first, then use the legacy fallback discovery order.
-6. Reject and rename a legacy script that contains `/root/.gbrain` if current config is elsewhere.
-7. Mirror relevant live keys and endpoint variables into `~/.gbrain/env` with mode `0600`, without logging secret values.
-8. Launch the generated script without an extra background operator because the generated script backgrounds itself.
-9. Write `autopilot-owned=true` only after the script launch returns success; write `false` otherwise.
-10. Run the read-only status check with a timeout, but never fail startup due to status output.
-11. Never remove the operator pause marker and never automatically resume a daemon.
+4. Run `gbrain autopilot --install --yes --no-inject --brain host` to prepare metadata/env; do not parse or execute `Start script:` because the generated wrapper does not pass `--no-worker`.
+5. Mirror relevant live keys and endpoint variables into `~/.gbrain/env` with mode `0600`, without logging secret values.
+6. Launch `gbrain autopilot --no-worker --brain host` directly; watchdog relaunches use the same command.
+7. Run the read-only status check with a timeout, but never fail startup due to status output.
+8. Never remove the operator pause marker and never automatically resume a daemon.
 
-Keep autopilot as init-launched unless upstream demonstrates a supported foreground mode. Do not infer a foreground mode from implementation details.
+The `job-worker` service always runs separately, even if autopilot is disabled or fails.
 
 ### `60-writer-report`
 
@@ -269,7 +266,7 @@ Run only in classic mode, as target uid. Preserve the legacy 30-second auto-comm
 
 ### `job-worker`
 
-Run `gbrain jobs work` as the target uid only when `/run/gbrain/autopilot-owned` is not `true`. Disable it through the selected and proven s6 mechanism when autopilot owns the worker. A worker failure may restart the worker but must not halt the container.
+Run exactly one `gbrain jobs work` process as the target uid, with `exec` so s6 can supervise it directly. It is always enabled and independent of autopilot. A worker failure may restart the worker but must not halt the container.
 
 ## Phase 6: Update the Image and Compose Configuration
 
@@ -320,7 +317,7 @@ Do not make legacy mode the default after the migration.
 Update user-facing documentation after the runtime behavior is proven:
 
 - Replace statements that describe `entrypoint.sh` as PID 1 with the s6 model.
-- Explain that s6 supervises server, sync, auto-commit, and fallback worker processes.
+- Explain that s6 supervises server, sync, auto-commit, and the sole independent jobs worker.
 - Keep runtime variables and default values unchanged.
 - Preserve the warning that Compose uses a published image and local Dockerfile changes need a deliberate local-image test path.
 - Document the legacy rollback override.
@@ -427,7 +424,7 @@ docker logs gbrain
 
 Before startup, create a root-owned nested lock file under `fixtures/s6-test/config/persistence/locks`. After startup verify:
 
-- server, sync service, and fallback worker where enabled use uid 1000;
+- server, sync service, and the always-enabled jobs worker use uid 1000;
 - nested lock ownership changes to 1000:1000;
 - no `EACCES` appears;
 - `gbrain sources writer status --json` reports a usable lock path;
@@ -447,14 +444,14 @@ Pass conditions:
 - no `Bad owner or permissions` failure occurs in a root `docker exec` shell;
 - target uid does not prompt for an SSH host fingerprint.
 
-### Autopilot and worker fallback
+### Autopilot and independent worker
 
 Test these cases using disposable configuration:
 
-1. A stale generated script that contains `/root/.gbrain` is ignored and renamed aside.
-2. A generated script that exits non-zero does not stop the container.
-3. Failed or absent autopilot launch enables the standalone jobs worker.
-4. Successful launcher execution prevents a duplicate standalone worker.
+1. A stale generated start wrapper may remain on persistent config, but is never executed.
+2. Autopilot installation or launch failure does not stop the container.
+3. The independent `gbrain jobs work` worker starts exactly once whether autopilot is disabled, enabled, or fails.
+4. Autopilot runs with `--no-worker`; verify there is no worker child or duplicate `gbrain jobs work` process.
 5. Status check failure, pause status, and initial startup status do not stop the container.
 6. An autopilot pause marker remains after restart and is not lifted automatically.
 
@@ -500,7 +497,7 @@ The implementation is complete only when it includes:
 
 ## Explicitly Deferred
 
-- Converting autopilot to an s6 longrun service unless upstream exposes and testing confirms a supported foreground mode.
+- Running autopilot as an s6 longrun service; it is launched and restarted by the watchdog, while s6 owns the sole jobs worker.
 - Guaranteeing direct non-root container launch via `user: "1000:1000"` if s6-overlay does not support it reliably; the supported path for this migration is root startup plus `PUID`/`PGID`.
 - Changing gbrain writer ownership, durability, source management, or database configuration.
 - Moving the recorded coordination lock to another directory.

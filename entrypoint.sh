@@ -598,17 +598,14 @@ done) &
 #    `gbrain autopilot` is a self-maintaining daemon (lint, backlinks, sync,
 #    extract, embed, orphans). It wakes every 300 s by default (`--interval <s>`;
 #    adaptive: doubled when brain_score >= 90, halved (min 60 s) below 70).
-#    On Postgres it spawns its own jobs worker child and dispatches each tick
-#    through the job queue, unless started with `--no-worker` (no child) or
-#    `--inline` (in-process, no child); `minion_mode=off` also means no child.
+#    On Postgres the default topology spawns a child worker. This container
+#    passes `--no-worker` and runs one independent `gbrain jobs work` process.
 #
-#    `--install` is the persistent entry point (flag consent: persistent_install).
-#    The target is auto-detected (independent of GBRAIN_MODE): inside Docker
-#    (/.dockerenv, RENDER, RAILWAY_ENVIRONMENT, FLY_APP_NAME) gbrain picks
-#    `ephemeral-container`. That target writes ~/.gbrain/start-autopilot.sh (on
-#    the ./.config volume), an executable that self-backgrounds with `nohup`,
-#    and this entrypoint executes it directly on every container start.
-#    `--no-inject` stops --install from editing any agent bootstrap files.
+#    `--install` is used only to prepare persistent daemon metadata and env
+#    (flag consent: persistent_install). The generated start wrapper is not
+#    executed because it cannot express `--no-worker`. The daemon is launched
+#    directly below in dispatch-only mode. `--no-inject` stops --install from
+#    editing any agent bootstrap files.
 #
 #    Operate it from OUTSIDE the container; never start a second daemon by hand:
 #      docker exec gbrain gbrain autopilot --status --json
@@ -623,32 +620,26 @@ done) &
 #    Changing AUTOPILOT_ENABLED or the API keys needs a container restart (a
 #    running ephemeral daemon keeps its old environment).
 #
-#    The daemon wrapper inherits process environment, then sources shell
-#    profiles, then ~/.gbrain/env last. Mirroring keys into that file gives
-#    non-interactive daemon runs a deterministic override channel.
+#    The daemon inherits process environment; ~/.gbrain/env supplies the
+#    deterministic override channel for non-interactive runs.
 # ---------------------------------------------------------------------------
-# Start the jobs worker under gbrain's own supervisor when possible.
-# A bare `gbrain jobs work &` has two problems: nothing relaunches it when it
-# exits (crash, OOM, SIGTERM), and `gbrain upgrade --restart-only` refuses to
-# touch it (restart_refused: "not run by a jobs supervisor"). The supervisor
-# relaunches a crashed worker, and upgrades restart it with the same settings.
-# If the supervisor cannot start, fall back to a bare worker so the container
-# never ends up with no worker at all.
+# Run exactly one standalone worker. In the s6 migration this becomes the
+# `job-worker` longrun; keeping the same command here makes the two modes
+# equivalent and leaves worker lifecycle management to the outer supervisor.
 start_job_worker() {
-  _wrc=0
-  gbrain jobs supervisor start --detach || _wrc=$?
-  if [ "$_wrc" -eq 0 ]; then
-    echo "Job worker started under 'gbrain jobs supervisor' (detached)."
-    return 0
-  fi
-  echo "  [warn] 'gbrain jobs supervisor start --detach' failed (exit $_wrc); starting a bare job worker (gbrain upgrade --restart-only cannot restart it)."
   gbrain jobs work &
   JOB_WORKER_PID=$!
   echo "Job worker started (PID $JOB_WORKER_PID)"
 }
 
+# Start the worker before optional autopilot setup so its failure cannot leave
+# queued jobs without a processor.
+echo "Starting job worker..."
+start_job_worker
+
+(
 HAS_EMBEDDING_KEY=false
-AUTOPILOT_WORKER_OWNED=false
+AUTOPILOT_STARTED=false
 if [ -n "$VOYAGE_API_KEY" ] || [ -n "$OPENAI_API_KEY" ]; then
   HAS_EMBEDDING_KEY=true
 fi
@@ -660,7 +651,6 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
     echo "Set ANTHROPIC_API_KEY or OPENAI_API_KEY, or check 'gbrain autopilot --status' / autopilot.log after boot."
     GBRAIN_DIR="${GBRAIN_HOME:-$HOME}/.gbrain"
     GBRAIN_ENV_FILE="$GBRAIN_DIR/env"
-    START_SCRIPT="$GBRAIN_DIR/start-autopilot.sh"
     mkdir -p "$GBRAIN_DIR"
 
     # Clear a stale autopilot PID lock left by the previous container run.
@@ -669,8 +659,8 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
     # starts its processes with similar numbers. The daemon then finds "its"
     # old pid alive (an unrelated gbrain sync/embed process that received the
     # same number) and refuses to start with "lock ... is held by pid N - a live
-    # gbrain autopilot process", leaving no daemon and no jobs worker, which
-    # doctor reports as wedged_queue. At this point of a container boot nothing
+    # gbrain autopilot process", leaving no daemon; queued jobs would otherwise
+    # accumulate without a processor. At this point of a container boot nothing
     # started by this script can be an autopilot yet, so any lock found is stale.
     # Run `gbrain autopilot --status --json` afterwards to confirm it is healthy.
     if [ -e "$GBRAIN_DIR/autopilot.lock" ] || [ -e "$GBRAIN_DIR/autopilot.pid" ]; then
@@ -679,9 +669,8 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
       rm -rf "$GBRAIN_DIR/autopilot.lock" "$GBRAIN_DIR/autopilot.pid"
     fi
 
-    # Keep the previous run's autopilot log. The start script truncates it on
-    # every boot, which already hid why an earlier daemon stopped heartbeating
-    # (and the only line left was the lock refusal of the following boot).
+    # Keep the previous run's autopilot log; truncating it would hide why an
+    # earlier daemon stopped heartbeating.
     # Timestamped copies, newest 5 kept.
     if [ -s "$GBRAIN_DIR/autopilot.log" ]; then
       cp "$GBRAIN_DIR/autopilot.log" "$GBRAIN_DIR/autopilot.log.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
@@ -691,52 +680,17 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
       done
     fi
 
-    # Regenerate the wrapper and env template on every container start.
-    # On ephemeral targets this does not reload a running daemon: it keeps its
-    # old environment until the container restarts or it is killed and relaunched.
-    # Reinstall reloads a running daemon only on launchd and systemd targets.
-    #
     # gbrain >= 0.60.46 treats --install as a persistent_install effect and
     # exits 3 (confirmation_required) without a terminal. AUTOPILOT_ENABLED=true
-    # is the operator's consent, so pass --yes. (Command taken from gbrain's own
-    # `if_yes` hint.) Without --yes the old start-autopilot.sh is reused only if
-    # it survived in the container filesystem; a recreated container would have
-    # no script and autopilot would silently not run.
-    #
-    # The install target is auto-detected (no --target). Inside Docker gbrain
-    #   picks ephemeral-container via /.dockerenv. On a runtime without that
-    #   marker it could pick systemd or crontab instead; then no start script
-    #   is written and the "not found after --install" warning below fires.
-    #   If that happens, add `--target ephemeral-container` here.
-    # --no-inject: never edit agent bootstrap files (--inject-bootstrap is
-    #   otherwise automatic when OpenClaw is detected).
+    # is the operator's consent, so pass --yes. --install prepares metadata and
+    # env; it does not define the worker topology used by this container.
     echo "Installing/reloading autopilot (target auto-detected)..."
     INSTALL_LOG=$(mktemp)
     gbrain autopilot --install --yes --no-inject --brain host > "$INSTALL_LOG" 2>&1 \
       || echo "  [warn] gbrain autopilot --install exited non-zero, continuing"
     cat "$INSTALL_LOG"
 
-    # Newer gbrain writes a per-brain script (start-autopilot-<hash>.sh) and
-    # prints its path ("Start script: <path>"). Use the path gbrain reports;
-    # fall back to the newest start-autopilot*.sh, then the legacy fixed name.
-    REPORTED_SCRIPT=$(sed -n 's/^[[:space:]]*Start script:[[:space:]]*//p' "$INSTALL_LOG" | tail -n 1)
-    if [ -n "$REPORTED_SCRIPT" ] && [ -f "$REPORTED_SCRIPT" ]; then
-      START_SCRIPT="$REPORTED_SCRIPT"
-    else
-      NEWEST_SCRIPT=$(ls -t "$GBRAIN_DIR"/start-autopilot*.sh 2>/dev/null | head -n 1 || true)
-      [ -n "$NEWEST_SCRIPT" ] && START_SCRIPT="$NEWEST_SCRIPT"
-    fi
     rm -f "$INSTALL_LOG"
-
-    # A start script written by an earlier root run (before GBRAIN_HOME was
-    # introduced) hardcodes /root/.gbrain/..., which does not exist now. Never
-    # run it; move it aside so a fresh --install output is used instead.
-    if [ -n "$START_SCRIPT" ] && [ -f "$START_SCRIPT" ] \
-       && [ "$GBRAIN_DIR" != "/root/.gbrain" ] && grep -q '/root/\.gbrain' "$START_SCRIPT"; then
-      echo "  [warn] $START_SCRIPT references /root/.gbrain (left over from an earlier root run); not running it."
-      mv "$START_SCRIPT" "$START_SCRIPT.stale-root" 2>/dev/null || true
-      START_SCRIPT=""
-    fi
 
     # Mirror live container env into the daemon-owned env file (0600),
     # preserving any lines --install already wrote that we don't manage.
@@ -755,33 +709,19 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
     chmod 600 "$GBRAIN_ENV_FILE"
     echo "  synced $(grep -c '=' "$GBRAIN_ENV_FILE" 2>/dev/null || echo 0) key(s) into $GBRAIN_ENV_FILE"
 
-    # The container-mode artifact --install produces is itself executable
-    # with a #!/bin/bash shebang and self-backgrounds via its own
-    # `nohup ... &`. Execute it directly (not `. sourced`) so bash — not
-    # this sh/dash entrypoint — runs it, and don't double-background: the
-    # script returns almost immediately after its internal nohup call.
-    # A failing start script must not abort the entrypoint (set -e would end
-    # the container and loop it forever): warn and let the standalone worker
-    # in section 10 take over instead.
-    if [ -n "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ]; then
-      echo "Starting autopilot via $START_SCRIPT ..."
-      if "$START_SCRIPT"; then
-        echo "Autopilot started (pid $(cat "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || echo '?'))."
-        AUTOPILOT_WORKER_OWNED=true
-      else
-        echo "  [warn] $START_SCRIPT failed (exit $?) — autopilot NOT running; falling back to a standalone worker."
-      fi
-    elif [ -n "$START_SCRIPT" ] && [ -f "$START_SCRIPT" ]; then
-      echo "Starting autopilot via $START_SCRIPT (via sh, not marked executable) ..."
-      if sh "$START_SCRIPT"; then
-        echo "Autopilot started."
-        AUTOPILOT_WORKER_OWNED=true
-      else
-        echo "  [warn] $START_SCRIPT failed — autopilot NOT running; falling back to a standalone worker."
-      fi
+    # The generated --install wrapper starts a child worker. Run the daemon
+    # directly in dispatch-only mode so `gbrain jobs work` is the sole worker.
+    launch_autopilot() {
+      nohup gbrain autopilot --no-worker --brain host >> "$GBRAIN_DIR/autopilot.log" 2>&1 &
+      AUTOPILOT_PID=$!
+      printf '%s\n' "$AUTOPILOT_PID" > "$GBRAIN_DIR/autopilot.pid"
+    }
+    echo "Starting autopilot in dispatch-only mode (--no-worker) ..."
+    if launch_autopilot; then
+      echo "Autopilot launched in dispatch-only mode (pid $(cat "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || echo '?'))."
+      AUTOPILOT_STARTED=true
     else
-      echo "  [warn] no usable start-autopilot*.sh found in $GBRAIN_DIR after --install — autopilot NOT running."
-      echo "  Check 'gbrain autopilot --status' and container logs for the real cause."
+      echo "  [warn] autopilot launch failed — the independent job worker continues."
     fi
 
     # Read-only sanity check of the daemon (`--status` only reads the lock,
@@ -791,22 +731,20 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
     # startup; `timeout` keeps a hung call from delaying `gbrain serve`. An
     # operator pause is deliberately NOT lifted here: if the status shows the
     # daemon is paused, run `docker exec gbrain gbrain autopilot resume`.
-    if [ "$AUTOPILOT_WORKER_OWNED" = "true" ]; then
+    if [ "$AUTOPILOT_STARTED" = "true" ]; then
       sleep 5
       echo "Autopilot status:"
       timeout 30 gbrain autopilot --status --json --brain host 2>&1 | sed 's/^/  /' || true
     fi
 
     # >>> autopilot watchdog
-    # AUTOPILOT_WORKER_OWNED=true only means "the start script ran". Nothing
-    # restarted the daemon if it died later (OOM, crash), and the container
-    # stayed up because `gbrain serve` is the main process. This loop checks
-    # that the PID in autopilot.pid is alive and relaunches the start script
-    # when it is not.
+    # AUTOPILOT_STARTED=true means the dispatch-only daemon was launched.
+    # This loop checks autopilot.pid and relaunches the daemon directly if it
+    # dies (OOM, crash).
     #   AUTOPILOT_WATCHDOG=false                disable
     #   AUTOPILOT_WATCHDOG_INTERVAL=120         seconds between checks (min 30)
     #   AUTOPILOT_WATCHDOG_MAX_RESTARTS=5       consecutive restarts before giving
-    #                                           up and starting a standalone worker
+    #                                           up; the independent worker continues
     # It only checks liveness, so an operator `autopilot pause` (daemon alive,
     # cycles skipped) is respected and never "fixed".
     # Safety: it is armed only if autopilot.pid points to a live process within
@@ -821,16 +759,6 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
       is_uint "$_apid" && kill -0 "$_apid" 2>/dev/null
     }
 
-    launch_autopilot() {
-      if [ -n "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ]; then
-        "$START_SCRIPT"
-      elif [ -n "$START_SCRIPT" ] && [ -f "$START_SCRIPT" ]; then
-        sh "$START_SCRIPT"
-      else
-        return 127
-      fi
-    }
-
     # Remove the lock/pid files of a dead daemon so the relaunch is not refused.
     # A lock whose PID is still alive is left alone.
     clear_dead_autopilot_lock() {
@@ -841,7 +769,7 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
       rm -rf "$GBRAIN_DIR/autopilot.lock" "$GBRAIN_DIR/autopilot.pid"
     }
 
-    if [ "$AUTOPILOT_WORKER_OWNED" = "true" ] && [ "$AUTOPILOT_WATCHDOG" = "true" ]; then
+    if [ "$AUTOPILOT_STARTED" = "true" ] && [ "$AUTOPILOT_WATCHDOG" = "true" ]; then
       if ! is_uint "$WD_INTERVAL" || [ "$WD_INTERVAL" -lt "${WD_MIN_INTERVAL:-30}" ] || ! is_uint "$WD_MAX_RESTARTS"; then
         echo "  [warn] invalid AUTOPILOT_WATCHDOG_INTERVAL (integer >= 30) or AUTOPILOT_WATCHDOG_MAX_RESTARTS; watchdog NOT armed"
       else
@@ -867,18 +795,17 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
                 if [ "$fails" -ge 2 ]; then
                   if [ "$restarts" -ge "$WD_MAX_RESTARTS" ]; then
                     echo "[watchdog] autopilot still down after $restarts restart(s); giving up."
-                    echo "[watchdog] starting a standalone job worker so queued jobs keep running; fix the cause (see autopilot.log) and restart the container."
-                    start_job_worker
+                    echo "[watchdog] autopilot remains down; the independent job worker continues processing queued jobs. Fix the cause (see autopilot.log) and restart the container."
                     break
                   fi
                   restarts=$((restarts + 1))
                   fails=0
-                  echo "[watchdog] autopilot is not running; restart $restarts/$WD_MAX_RESTARTS via $START_SCRIPT"
+                  echo "[watchdog] autopilot is not running; restart $restarts/$WD_MAX_RESTARTS"
                   clear_dead_autopilot_lock
                   if launch_autopilot; then
-                    echo "[watchdog] start script returned OK"
+                    echo "[watchdog] dispatch-only autopilot relaunched"
                   else
-                    echo "[watchdog] start script failed (exit $?)"
+                    echo "[watchdog] dispatch-only autopilot launch failed"
                   fi
                 fi
               fi
@@ -888,11 +815,7 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
         else
           echo "  [warn] autopilot.pid does not point to a live process 30 s after start: watchdog NOT armed."
           echo "         Check 'gbrain autopilot --status --json' and $GBRAIN_DIR/autopilot.log."
-          # The start script returned OK but no daemon is alive, so nobody owns a
-          # jobs worker. Without this the container would run only `gbrain serve`
-          # and queued jobs would never be processed. Section 10 starts the worker.
-          echo "  [warn] autopilot is not confirmed alive: falling back to a standalone job worker."
-          AUTOPILOT_WORKER_OWNED=false
+          echo "  [warn] autopilot is not confirmed alive; the independent job worker continues."
         fi
       fi
     fi
@@ -904,21 +827,7 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
 else
   echo "Autopilot disabled (set AUTOPILOT_ENABLED=true to enable)."
 fi
-
-# ---------------------------------------------------------------------------
-# 10. Start a standalone worker only when autopilot did not take ownership.
-#     This keeps async jobs processing when autopilot is disabled or skipped,
-#     while avoiding an uncoordinated second worker when autopilot is running.
-#     `gbrain autopilot` spawns its own jobs worker child by default on Postgres
-#     (`--no-worker`, `--inline` and minion_mode=off turn that off). The wrapper
-#     that --install generates passes none of them. If that ever changes, set
-#     AUTOPILOT_WORKER_OWNED=false so this block starts the standalone worker.
-#     Note the flag means "start script was launched", not "daemon is healthy".
-# ---------------------------------------------------------------------------
-if [ "$AUTOPILOT_WORKER_OWNED" = "false" ]; then
-  echo "Starting job worker..."
-  start_job_worker
-fi
+) || echo "  [warn] autopilot setup failed — the independent job worker continues."
 
 # ---------------------------------------------------------------------------
 # 10b. Managed mode: report (read-only) whether the owner will commit and push.

@@ -12,8 +12,7 @@ changes:
       - baseline cập nhật theo entrypoint.sh, Dockerfile và docker-compose.yml thật (0.2.x viết trên baseline 834 dòng đã cũ)
       - "set -eu" bỏ khỏi code port từ entrypoint; chỉ dùng "set -e" (bất biến 12)
       - thêm 15-env (chuẩn hóa ANTHROPIC_BASE_URL/OPENAI_BASE_URL và export_env) (bất biến 13)
-      - thêm autopilot-watchdog (trước đây bị bỏ sót) và máy trạng thái autopilot/worker thay cờ autopilot-owned (bất biến 15)
-      - job-worker luôn chạy (chờ khi autopilot sở hữu worker); bỏ các phương án A/B/C ở mục 4.6 cũ
+      - thêm autopilot-watchdog; job-worker luôn chạy độc lập và autopilot luôn dispatch-only với `--no-worker`
       - gbrain upgrade --restart-only: đặt self_upgrade.{worker,serve,autopilot}_launcher=external sau mỗi lần init (bất biến 16)
       - serve/finish chỉ halt khi serve crash, không halt khi dừng sạch (để upgrade restart serve không làm sập container)
       - cấu hình ssh hệ thống do 35-ssh ghi (root) sau khi biết key nào đã copy được, thay vì 00-identity
@@ -45,17 +44,18 @@ changes:
 - Thay `entrypoint.sh` (955 dòng, nhiều vòng lặp nền bằng `&`) bằng s6-overlay: init một lần (`cont-init.d`) + dịch vụ được giám sát (`services.d`).
 - **Giữ nguyên hành vi** (mục 6), trừ các khác biệt có chủ ý ở 1.1. Đây là refactor về quản lý tiến trình, không thêm tính năng.
 - Giữ nguyên hai cách chạy: root (`PUID=0`) và non-root qua `PUID`/`PGID`. Cách thứ ba của entrypoint (container khởi động thẳng bằng `user:`) **không còn được hỗ trợ** (mục 5, điểm 2).
-- Ngoài phạm vi: đổi logic gbrain, đổi cấu hình DB (ví dụ `git_durability`), đổi secret trong compose, và việc giám sát **worker con do autopilot sinh ra** (mục 5, điểm 7).
+- Ngoài phạm vi: đổi logic gbrain, đổi cấu hình DB (ví dụ `git_durability`), đổi secret trong compose, và thay đổi cơ chế queue. Worker duy nhất do s6 quản lý; autopilot luôn chạy dispatch-only với `--no-worker`.
 
 ### 1.1 Khác biệt có chủ ý so với entrypoint.sh
 
 | # | Entrypoint hiện tại | Bản s6 | Lý do |
 |---|---|---|---|
-| D1 | Worker độc lập chạy bằng `gbrain jobs supervisor start --detach` (fallback `gbrain jobs work &`) | `job-worker` là longrun chạy thẳng `exec gbrain jobs work` | Supervisor tự daemonize nên s6 không giám sát được; s6 đã làm việc của supervisor |
-| D2 | `AUTOPILOT_WORKER_OWNED` là cờ bool đặt khi start script thoát 0 | Máy trạng thái `off/ready/owned/lost` (mục 4.8) | Script thoát 0 không có nghĩa daemon sống; đó là lỗi "container không có worker" |
+| D1 | Worker độc lập chạy nền từ entrypoint | `job-worker` là longrun chạy thẳng `exec gbrain jobs work` | s6 là process supervisor duy nhất; không daemonize lồng nhau |
+| D2 | Worker ownership phụ thuộc kết quả start script | Worker luôn chạy độc lập; autopilot luôn được khởi động với `--no-worker` | Loại bỏ ownership mơ hồ và tránh autopilot sống nhưng không có worker |
+| D2a | `gbrain autopilot --install` rồi chạy start script sinh sẵn | Dùng `--install` để chuẩn bị config/env, sau đó chạy `gbrain autopilot --no-worker --brain host` trực tiếp | Wrapper sinh bởi `--install` không có `--no-worker` và sẽ tạo worker con |
 | D3 | Container có `serve` làm PID 1; serve chết thì container thoát | `serve/finish` chỉ halt khi serve crash | `gbrain upgrade --restart-only` dừng serve; halt sẽ giết luôn tiến trình upgrade đang chạy trong container |
 | D4 | Watchdog mặc định kiểm tra mỗi 120 s | Mặc định 60 s | Cửa sổ 5 phút của `autopilot_launcher=external` (mục 5, điểm 5) |
-| D5 | Khởi chạy start script autopilot từ entrypoint, chờ 30 s tại chỗ trước khi chạy serve | Khởi chạy từ service `autopilot-watchdog`, không chặn khởi động serve | Tránh phụ thuộc vào việc tiến trình `nohup` sống sau cont-init; serve lên sớm hơn |
+| D5 | Khởi chạy autopilot từ entrypoint, chờ 30 s tại chỗ trước khi chạy serve | Khởi chạy từ service `autopilot-watchdog`, không chặn khởi động serve | Watchdog chịu trách nhiệm relaunch; serve lên sớm hơn |
 
 ## 2. Ánh xạ section của entrypoint.sh sang s6
 
@@ -71,9 +71,9 @@ changes:
 | 6. Source path trong Postgres | `cont-init.d/40-source` | init, user đích |
 | 7. Auto-commit watcher (chỉ `classic`) | `services.d/autocommit` | longrun, rảnh khi không phải classic |
 | 8. Vòng lặp sync + embed (+ refresh upstream) | `services.d/sync-loop` | longrun |
-| 9. Dọn lock/pid cũ, xoay `autopilot.log`, `--install`, parse `Start script:`, bỏ script `/root` cũ, mirror env | `cont-init.d/50-autopilot-install` (chỉ **chuẩn bị**; đặt trạng thái `ready` hoặc `off`) | init, user đích |
-| 9. Chạy start script, sanity check `--status`, watchdog | `services.d/autopilot-watchdog` | longrun |
-| 10. Worker độc lập khi autopilot không sở hữu worker | `services.d/job-worker` | longrun, chờ có điều kiện |
+| 9. Dọn lock/pid cũ, xoay `autopilot.log`, `--install` để chuẩn bị metadata, mirror env | `cont-init.d/50-autopilot-install` (chỉ **chuẩn bị**; đặt trạng thái `ready` hoặc `off`) | init, user đích |
+| 9. Chạy autopilot dispatch-only, sanity check `--status`, watchdog | `services.d/autopilot-watchdog` | longrun |
+| 10. Worker độc lập duy nhất (`gbrain jobs work`) | `services.d/job-worker` | longrun |
 | 10b. Báo `git_durability` (chỉ đọc) | `cont-init.d/60-writer-report` | init |
 | 11. `exec gbrain serve` (PID 1 cũ) | `services.d/serve` | longrun, **chủ chốt** |
 
@@ -114,7 +114,7 @@ Shell của từng script cont-init không dùng chung biến. Cách truyền:
 
 - Giá trị tính ra ở init được ghi thành từng file trong `/run/s6/container_environment/<TÊN>` bằng `export_env`; script dùng `with-contenv` đọc được. (VERIFY)
 - Danh sách tối thiểu phải `export_env`: `HOME`, `PUID`, `PGID`, `GBRAIN_DIR`, `BRAIN_DIR`, `GBRAIN_MODE`, `GBRAIN_SOURCE_ID`, `GBRAIN_REFRESH_UPSTREAM`, `REFRESH_ENABLED`, `SYNC_INTERVAL`, `EMBED_CAP_ARGS`, `GIT_SSH_COMMAND`, **`ANTHROPIC_BASE_URL`**, **`OPENAI_BASE_URL`** (hai biến cuối: giá trị đã thêm `/v1`).
-- Cờ nội bộ không cần là biến môi trường ghi vào `/run/gbrain/<tên>` (tạo ở `00-identity`): `autopilot-state`, `start-script`, `serve-graceful`.
+- Cờ nội bộ không cần là biến môi trường ghi vào `/run/gbrain/<tên>` (tạo ở `00-identity`): `autopilot-state`, `serve-graceful`.
 - VERIFY (rất quan trọng): `with-contenv` (s6-envdir) có thể **xóa** biến có giá trị rỗng. Compose truyền `VOYAGE_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `BRAIN_REMOTE` và `EMBED_MAX_USD_PER_RUN` dưới dạng chuỗi rỗng khi không đặt. Script phải chạy đúng cả khi biến "không đặt" lẫn "đặt rỗng", và `EMBED_MAX_USD_PER_RUN` dùng `env_is_set` (bất biến 14).
 
 ### 4.2 Chạy lệnh dưới uid đích
@@ -159,7 +159,7 @@ idle_forever() {          # service "không có việc": vẫn chạy để s6 k
   while :; do sleep 3600; done
 }
 
-write_state() {           # trạng thái autopilot: off | ready | owned | lost
+write_state() {           # trạng thái autopilot: off | ready | running | lost
   mkdir -p "$GBRAIN_RUN"
   printf '%s\n' "$1" > "$GBRAIN_RUN/autopilot-state.tmp" && mv "$GBRAIN_RUN/autopilot-state.tmp" "$GBRAIN_RUN/autopilot-state"
 }
@@ -182,14 +182,12 @@ clear_dead_autopilot_lock() {   # nguyên văn logic của entrypoint
 }
 
 launch_autopilot() {
-  START_SCRIPT=$(cat "$GBRAIN_RUN/start-script" 2>/dev/null || true)
-  if [ -n "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ]; then
-    as_user "$START_SCRIPT"
-  elif [ -n "$START_SCRIPT" ] && [ -f "$START_SCRIPT" ]; then
-    as_user sh "$START_SCRIPT"
+  if [ "${PUID:-0}" = "0" ]; then
+    nohup gbrain autopilot --no-worker --brain host >> "$GBRAIN_DIR/autopilot.log" 2>&1 &
   else
-    return 127
+    nohup s6-applyuidgid -u "$PUID" -g "${PGID:-$PUID}" -G "" gbrain autopilot --no-worker --brain host >> "$GBRAIN_DIR/autopilot.log" 2>&1 &
   fi
+  printf '%s\n' "$!" > "$GBRAIN_DIR/autopilot.pid"
 }
 ```
 
@@ -306,13 +304,13 @@ write_system_ssh_config() {   # $1 = thư mục runtime, các đối số còn l
 
 ### 4.7 `cont-init.d/50-autopilot-install` (chỉ chuẩn bị)
 
-Giữ nguyên logic section 9 cho đến hết bước mirror env, **không** chạy start script:
+Giữ logic section 9 cho đến hết bước mirror env, **không** chạy start script sinh bởi `--install`:
 
 - `AUTOPILOT_ENABLED` khác `true`: in "Autopilot disabled ...", `write_state off`.
 - Không có `VOYAGE_API_KEY`/`OPENAI_API_KEY`: in "Autopilot skipped — ...", `write_state off`.
-- Ngược lại: dọn `autopilot.lock`/`autopilot.pid` cũ, xoay `autopilot.log` (giữ 5 bản), `as_user gbrain autopilot --install --yes --no-inject --brain host`, parse dòng `Start script:`, đổi tên script chứa `/root/.gbrain` thành `.stale-root`, mirror env vào `~/.gbrain/env` (dùng giá trị đã chuẩn hóa, xem bất biến 13).
-  - Có script dùng được: ghi đường dẫn vào `/run/gbrain/start-script` và `write_state ready`.
-  - Không có script dùng được: in cảnh báo như entrypoint, `write_state lost` (để `job-worker` chạy).
+- Ngược lại: dọn `autopilot.lock`/`autopilot.pid` cũ, xoay `autopilot.log` (giữ 5 bản), chạy `as_user gbrain autopilot --install --yes --no-inject --brain host` để tạo/cập nhật env và metadata, rồi mirror env vào `~/.gbrain/env` (dùng giá trị đã chuẩn hóa, xem bất biến 13). Không cần parse hoặc chạy `Start script:` vì wrapper đó không truyền `--no-worker`.
+  - Install thành công với embedding key: `write_state ready`.
+  - Install lỗi hoặc không đủ điều kiện: ghi `write_state off`/`lost` tùy nguyên nhân; worker vẫn chạy.
 
 ### 4.8 Máy trạng thái autopilot/worker
 
@@ -320,12 +318,12 @@ Trạng thái trong `/run/gbrain/autopilot-state`:
 
 | Trạng thái | Nghĩa | `job-worker` |
 |---|---|---|
-| `off` | autopilot tắt, thiếu key, hoặc không có start script | chạy ngay |
-| `ready` | đã chuẩn bị, `autopilot-watchdog` chưa xác nhận daemon | chờ (tối đa 90 s) |
-| `owned` | daemon sống (đã xác nhận `autopilot.pid`), nó tự sinh worker | chờ |
-| `lost` | start script lỗi, daemon không sống sau 30 s, watchdog bỏ cuộc, hoặc watchdog bị tắt/cấu hình sai trước khi ownership xác nhận | chạy |
+| `off` | autopilot tắt hoặc thiếu key | chạy ngay |
+| `ready` | đã chuẩn bị, `autopilot-watchdog` chưa xác nhận daemon | chạy ngay; worker không chờ autopilot |
+| `running` | daemon dispatch-only sống (đã xác nhận `autopilot.pid`) | chạy |
+| `lost` | daemon không sống, watchdog bỏ cuộc, hoặc cấu hình autopilot lỗi | chạy |
 
-`autopilot-watchdog/run` (chuyển logic section 9 sang đây; trạng thái `ready` hoặc `owned` đều được xử lý, để service restart giữa chừng vẫn tiếp tục giám sát):
+`autopilot-watchdog/run` (chuyển logic section 9 sang đây; trạng thái `ready` hoặc `running` đều được xử lý, để service restart giữa chừng vẫn tiếp tục giám sát). Watchdog khởi chạy `gbrain autopilot --no-worker --brain host`, không chạy `Start script:` và không tạo worker:
 
 ```sh
 #!/command/with-contenv sh
@@ -335,7 +333,7 @@ cd /app
 
 state=$(read_state)
 case "$state" in
-  ready|owned) ;;
+  ready|running) ;;
   *) echo "[watchdog] autopilot state=$state: nothing to watch"; idle_forever ;;
 esac
 
@@ -350,7 +348,7 @@ if [ "$state" = "ready" ]; then
     rc=0
     launch_autopilot || rc=$?
     if [ "$rc" -ne 0 ]; then
-      echo "  [warn] autopilot start script failed (exit $rc); falling back to a standalone worker."
+      echo "  [warn] autopilot start failed (exit $rc); the independent job worker continues running."
       write_state lost
       idle_forever
     fi
@@ -361,12 +359,12 @@ if [ "$state" = "ready" ]; then
     i=$((i + 1))
   done
   if ! autopilot_alive; then
-    echo "  [warn] autopilot.pid does not point to a live process 30 s after start: falling back to a standalone worker."
+    echo "  [warn] autopilot.pid does not point to a live process 30 s after start; the independent job worker continues running."
     write_state lost
     idle_forever
   fi
-  write_state owned
-  state=owned
+  write_state running
+  state=running
   echo "Autopilot started (pid $(cat "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || echo '?'))."
   echo "Autopilot status:"
   as_user timeout 30 gbrain autopilot --status --json --brain host 2>&1 | sed 's/^/  /' || true
@@ -398,7 +396,7 @@ while true; do
   [ "$fails" -ge 2 ] || continue
   if [ "$restarts" -ge "$WD_MAX_RESTARTS" ]; then
     echo "[watchdog] autopilot still down after $restarts restart(s); giving up."
-    echo "[watchdog] a standalone job worker takes over so queued jobs keep running; fix the cause (see autopilot.log) and restart the container."
+    echo "[watchdog] autopilot remains down; the independent job worker continues processing queued jobs. Fix the cause (see autopilot.log) and restart the container."
     write_state lost
     idle_forever
   fi
@@ -419,45 +417,20 @@ while true; do
       fails=0
       continue
     fi
-    echo "[watchdog] start script returned OK but autopilot did not become live within 30 s"
+    echo "[watchdog] dispatch-only autopilot did not become live within 30 s"
   else
-    echo "[watchdog] start script failed (exit $rc)"
+    echo "[watchdog] dispatch-only autopilot launch failed (exit $rc)"
   fi
 done
 ```
 
-`job-worker/run` (luôn chạy; chờ khi autopilot sở hữu worker, và không bao giờ chờ vô hạn ở `ready`):
+`job-worker/run` (luôn chạy; không chờ autopilot vì đây là worker duy nhất):
 
 ```sh
 #!/command/with-contenv sh
 set -e
 . /etc/gbrain/lib.sh
 cd /app
-
-waited=0
-while :; do
-  state=$(read_state)
-  case "$state" in
-    off|lost) break ;;
-    ready)
-      # watchdog chưa tiến triển sau 90 s: không để container không có worker
-      if [ "$waited" -ge 90 ]; then
-        echo "[job-worker] autopilot-watchdog did not confirm autopilot within 90 s; starting a worker anyway"
-        break
-      fi
-      ;;
-    owned)
-      # Also provide fallback when the watchdog is disabled or invalid.
-      if ! autopilot_alive; then
-        echo "[job-worker] autopilot is no longer alive; taking over"
-        write_state lost
-        break
-      fi
-      ;;
-  esac
-  sleep 5
-  waited=$((waited + 5))
-done
 
 echo "[job-worker] starting jobs worker (autopilot state: $(read_state))"
 exec_as_user gbrain jobs work
@@ -471,7 +444,7 @@ sleep 3
 exit 0
 ```
 
-Giới hạn đã biết: nếu autopilot sống nhưng **worker con** của nó chết thì không ai khởi động lại (giống entrypoint hiện tại); xem mục 5, điểm 7.
+Không có worker con của autopilot trong topology này: s6 luôn giám sát và khởi động lại `job-worker` nếu `gbrain jobs work` thoát. Autopilot chỉ dispatch job vào queue; nếu daemon chết, watchdog khởi động lại daemon, còn worker vẫn tiếp tục chạy.
 
 ### 4.9 `serve`
 
@@ -585,20 +558,20 @@ exec sleep 30
 
 ## 5. Điểm mở cần agent quyết định bằng bằng chứng
 
-1. **Autopilot daemon.** Script `start-autopilot-<hash>.sh` do `gbrain autopilot --install` sinh ra tự `nohup` nền, nên s6 **không** giám sát trực tiếp được; thay vào đó `autopilot-watchdog` khởi chạy và giám sát qua `autopilot.pid` (mục 4.8). Tùy chọn giai đoạn sau: đọc script sinh ra và `gbrain autopilot --help`; nếu có chế độ foreground, chuyển thành longrun riêng. Nếu không chắc, giữ nguyên và ghi rõ trong báo cáo. VERIFY: daemon do `watchdog/run` khởi chạy sống sót khi chính `watchdog` bị s6 restart.
+1. **Autopilot daemon.** `--install` có thể sinh `start-autopilot-<hash>.sh`, nhưng topology này không chạy wrapper đó vì nó không truyền `--no-worker`. `autopilot-watchdog` khởi chạy trực tiếp `gbrain autopilot --no-worker --brain host` và giám sát qua `autopilot.pid` (mục 4.8). VERIFY: daemon do `watchdog/run` khởi chạy sống sót khi chính `watchdog` bị s6 restart.
 2. **Non-root khởi động trực tiếp** (`user: "1000:1000"`): không hỗ trợ trong lần này. `00-identity` phải thoát với thông báo rõ nếu `id -u` khác 0. Đường non-root được hỗ trợ là `PUID`/`PGID`. s6-overlay v3 có cải thiện cho container không đặc quyền, nếu thử thì ghi kết quả.
 3. **Thời gian tắt.** `stop_grace_period: 60s` phải lớn hơn tổng thời gian s6 chờ. Đề xuất: `S6_SERVICES_GRACETIME=30000`, `S6_KILL_GRACETIME=20000`, `S6_KILL_FINISH_MAXTIME` mặc định (5000), tổng 55 s. VERIFY ý nghĩa và giá trị mặc định của ba biến này, và đo thời gian `docker compose stop` thật.
 4. **Mã thoát khi cont-init lỗi.** `S6_BEHAVIOUR_IF_STAGE2_FAILS=2` làm container dừng, nhưng chưa chắc mã thoát container là 2/77/78 như entrypoint. VERIFY và ghi lại.
 5. **Cửa sổ khởi động lại của `gbrain upgrade --restart-only`.** Tài liệu v0.60.807.0 yêu cầu process do launcher ngoài quản lý phải khởi động lại trong 5 phút sau khi bị dừng. Watchdog autopilot với `interval=60` và hai lần trượt liên tiếp trong tệ nhất là khoảng 3 phút; mặc định cũ 120 s có thể vượt 5 phút. VERIFY bằng `gbrain upgrade --restart-only --dry-run --json` (chỉ đọc, liệt kê từng process và cách restart nó); nếu autopilot vẫn bị báo `refused` dù đã đặt `autopilot_launcher=external`, ghi rõ vào báo cáo.
 6. **Biến rỗng và `with-contenv`.** Xem mục 4.1 (VERIFY). Nếu s6-envdir không xóa biến rỗng thì `env_is_set` vẫn đúng, chỉ không cần thiết.
-7. **Worker con của autopilot.** Nếu `autopilot` còn sống nhưng worker con chết thì hiện không ai khởi động lại (cả entrypoint cũ lẫn bản này). Ngoài phạm vi; ghi vào báo cáo nếu agent quan sát được trường hợp này.
+7. **Một worker duy nhất.** Autopilot được khởi động với `--no-worker`; không có worker con. `job-worker` của s6 chạy `exec gbrain jobs work` và s6 khởi động lại nó khi thoát.
 
 ## 6. Bất biến (invariants) phải giữ, rút ra từ các lỗi đã gặp
 
 1. `HOME` luôn bằng `GBRAIN_HOME` khi `GBRAIN_HOME` được đặt, ở mọi chế độ.
 2. `fix_owner recursive` dùng `find ! -uid ... -o ! -gid ... -exec chown -h`, **không** chỉ kiểm tra thư mục gốc (file lock thuộc root nằm sâu trong `.gbrain/persistence/locks` gây `EACCES`).
 3. SSH: key được copy vào `/home/gbrain/.ssh-runtime` (0700, key 0600). Cấu hình ssh dùng chung nằm ở `/etc/ssh/ssh_config.d/50-gbrain.conf`, **do root sở hữu, mode 0644, chứa trực tiếp `IdentityFile`/`UserKnownHostsFile`, không dùng `Include`**, do `35-ssh` ghi ở pha root. Đã kiểm tra bằng OpenSSH 9.6: file được Include thuộc uid thường, người gọi là root thì ssh báo `Bad owner or permissions`, còn file thuộc root thì chạy. Không dựa vào biến `GIT_SSH_COMMAND` đơn lẻ.
-4. Autopilot: lấy đường dẫn script từ dòng `Start script:` của `--install`; không bao giờ chạy script có chứa `/root/.gbrain` khi config không ở `/root/.gbrain` (đổi tên thành `.stale-root`); script autopilot lỗi **không** được làm sập container, mà `job-worker` phải chạy (trạng thái `lost`).
+4. Autopilot: `--install` chỉ chuẩn bị config/env; không parse hoặc chạy `Start script:` vì wrapper đó không có `--no-worker`. Khởi động trực tiếp `gbrain autopilot --no-worker --brain host`. Lỗi autopilot **không** làm sập container; `job-worker` vẫn chạy độc lập.
 5. `require_writable` thoát mã 77 kèm hướng dẫn sửa quyền.
 6. `git config --global safe.directory "$BRAIN_DIR"` được thêm một lần (không nhân đôi).
 7. Vòng sync không bao giờ chết vì một chu kỳ lỗi; `embed` chỉ chạy khi có `VOYAGE_API_KEY` hoặc `OPENAI_API_KEY`; `EMBED_MAX_USD_PER_RUN` thành `--max-usd`.
@@ -609,8 +582,8 @@ exec sleep 30
 12. **Không dùng `set -u`** cho code port từ entrypoint. Entrypoint chỉ dùng `set -e` và đọc nhiều biến không có giá trị mặc định (`$ANTHROPIC_BASE_URL`, `$VOYAGE_API_KEY`, `$BRAIN_REMOTE`, `$DATABASE_URL`, ...); đã kiểm tra: dưới `set -u` `[ -n "$VOYAGE_API_KEY" ]` làm shell dừng với `parameter not set`. Code viết mới dùng `${VAR:-}`.
 13. **Biến đã chuẩn hóa phải sang được mọi tiến trình.** `ANTHROPIC_BASE_URL` và `OPENAI_BASE_URL` đã thêm `/v1` (gbrain #1250: host trần bị HTTP 404) phải được `export_env` ở `15-env`; file mirror `~/.gbrain/env` ở `50-autopilot-install` phải dùng giá trị đã chuẩn hóa.
 14. `EMBED_MAX_USD_PER_RUN`: không đặt nghĩa là 1, đặt rỗng nghĩa là tắt preapproval và `--max-usd`. Phân biệt bằng `env_is_set`, không dùng `${VAR-1}` trong script chạy dưới `with-contenv`.
-15. **Container không bao giờ được ở trạng thái không có worker.** Start script thoát 0 không đủ; chỉ `autopilot.pid` trỏ tới process sống mới đủ để coi autopilot sở hữu worker. Khi không xác nhận được, `job-worker` phải chạy (trạng thái `lost`, hoặc quá 90 s ở `ready`).
-16. **`gbrain upgrade --restart-only` phải chạy được.** s6 giám sát worker và serve nhưng gbrain không biết điều đó, nên nó từ chối (`restart_refused`) nếu không khai báo launcher ngoài. `20-brain-init` đặt `self_upgrade.worker_launcher`, `serve_launcher` và `autopilot_launcher` bằng `external` ở mỗi lần start, sau `gbrain init`. Không dùng `gbrain jobs supervisor`: xem D1.
+15. **Container không bao giờ được ở trạng thái không có worker.** `job-worker` khởi động độc lập ngay từ đầu, không phụ thuộc trạng thái hoặc PID của autopilot. Autopilot chỉ chạy dispatch-only với `--no-worker`; không được xuất hiện worker con thứ hai.
+16. **`gbrain upgrade --restart-only` phải chạy được.** s6 giám sát worker và serve nhưng gbrain không biết điều đó, nên nó từ chối (`restart_refused`) nếu không khai báo launcher ngoài. `20-brain-init` đặt `self_upgrade.worker_launcher`, `serve_launcher` và `autopilot_launcher` bằng `external` ở mỗi lần start, sau `gbrain init`. Không dùng `gbrain jobs supervisor`; worker là longrun foreground của s6.
 17. Mọi script cd `/app` (cwd mặc định của s6 là thư mục service hoặc `/`, khác `WORKDIR /app` của entrypoint).
 
 ## 7. Thay đổi ở Dockerfile và compose
@@ -668,19 +641,19 @@ Người thực hiện chạy được Docker thì thực hiện tất cả; n�
 2. **Root (`PUID=0` đặt rõ ràng; compose mặc định là 1000):** `docker compose up -d`; `docker top gbrain` cho thấy `serve`, `sync`, worker chạy uid 0 (**không** dùng `docker exec gbrain id`, lệnh này luôn trả về root); `GET /health` trên cổng 7333 trả OK; sync-loop in được ít nhất một chu kỳ trong log.
 3. **Non-root (`PUID=1000 PGID=1000`, mặc định của compose):** `docker top gbrain` cho thấy `serve`, `sync`, worker chạy uid 1000; `./.config/persistence/locks/*` thuộc 1000; không có `EACCES`. Test lại với file lock thuộc root được tạo sẵn: sau khi start phải được sửa owner. Test thêm `PUID=1234` (uid chưa có entry passwd): `getent passwd 1234` có kết quả sau khi start.
 4. **SSH:** `docker exec gbrain ssh -G github.com` (root) hiện `identityfile` và `userknownhostsfile` trỏ vào `/home/gbrain/.ssh-runtime/` và **không** có `Bad owner or permissions`; `ls -l /etc/ssh/ssh_config.d/50-gbrain.conf` thuộc root, 0644; `docker exec -u <PUID>:<PGID> gbrain gbrain sources refresh default` không hỏi fingerprint. Test thêm: không mount key thì file cấu hình bị xóa và `ssh -G` không lỗi.
-5. **Autopilot:** script `/root/.gbrain/...` cũ (đặt sẵn để test) bị bỏ qua; script lỗi (giả lập `exit 1`) không làm container thoát, trạng thái chuyển `lost` và `job-worker` chạy.
+5. **Autopilot:** `gbrain autopilot --install` chỉ chuẩn bị config/env; watchdog chạy daemon trực tiếp với `--no-worker --brain host`. Lỗi autopilot không làm container thoát và `job-worker` vẫn chạy.
 6. **Giám sát:** `docker exec gbrain pkill -f "gbrain sync"` rồi chờ: vòng sync tiếp tục ở chu kỳ sau. `docker exec gbrain pkill -9 -f "gbrain serve"` (crash): container thoát và `restart: unless-stopped` khởi động lại.
 7. **Tắt nhẹ:** `docker compose stop` hoàn tất trong `stop_grace_period`, không bị SIGKILL; ghi lại thời gian thật.
 8. **Rollback** theo mục 7 chạy được.
 9. **Lock đã ghi nhận:** với `PUID=1000`, `docker exec -u 1000:1000 <ctr> gbrain sources writer status --json` cho `coordination_lock.path` dưới `/root/.gbrain/persistence/locks/` và **không có trường `error`**; `docker exec -u 1000:1000 <ctr> namei -l <path>` đi hết đường dẫn; log không có `writer_lock_unavailable`/`EACCES` sau 5 phút. Test thêm: đặt sẵn file lock thuộc root trong `./.config/persistence/locks/`, sau khi start phải thuộc 1000 và serve mở được. Test với `chmod 700 /root` thủ công rồi restart: `00-identity` phải chạy lại `chmod o+x /root`.
-10. **Không có worker là không thể:** giả lập start script thoát 0 nhưng không tạo daemon (script `exit 0`): sau khoảng 30 s trạng thái là `lost` và có process `gbrain jobs work`; `gbrain jobs list` có job mới sau 10 đến 15 phút. Giả lập watchdog bị treo: sau 90 s `job-worker` vẫn tự chạy.
+10. **Worker độc lập:** ngay sau startup phải có process `gbrain jobs work`, không cần chờ autopilot. Tạo job bằng `gbrain jobs list`/test fixture và xác nhận worker nhận job. Giả lập watchdog bị treo hoặc autopilot chết: worker vẫn tiếp tục chạy.
 11. **Biến không đặt:** chạy với `VOYAGE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `BRAIN_REMOTE` đều không đặt: khởi động không dừng vì `parameter not set`; `EMBED_MAX_USD_PER_RUN=""` (rỗng) thì không có `--max-usd` và không đặt preapproval; không đặt biến thì mặc định 1.
 12. **Chuẩn hóa endpoint:** đặt `OPENAI_BASE_URL=https://example.com` (không có `/v1`): `cat /proc/<pid>/environ` của `serve`, của worker và của tiến trình sync đều thấy `.../v1`; file `~/.gbrain/env` cũng vậy.
 13. **Upgrade:** `docker exec gbrain gbrain upgrade --restart-only --dry-run --json` không có bước `refused` cho serve, worker và autopilot (nếu có, ghi lại bước nào và đã làm gì); `docker exec gbrain ps` chạy được (có `procps`).
 14. **serve/finish:** (a) `kill -TERM` tiến trình `gbrain serve`: container **không** thoát, s6 khởi động lại serve, tiến trình `docker exec` đang chạy vẫn sống; ghi lại mã thoát thật của serve. (b) 5 lần dừng sạch trong 60 s: container thoát. (c) `pkill -9`: container thoát với mã 137.
-15. **Worker và watchdog:** `kill` tiến trình `gbrain jobs work` (khi ở trạng thái `off` hoặc `lost`): s6 khởi động lại nó trong vài giây. `kill -9` daemon autopilot: sau tối đa khoảng 3 phút (interval 60 s) daemon được relaunch và log có `[watchdog] autopilot is not running; restart 1/5`. Khi watchdog bị tắt/cấu hình sai, kill daemon và xác nhận worker độc lập tiếp quản. Giả lập start script trả mã 0 nhưng daemon chỉ ghi PID sau 25 s: watchdog đợi xác nhận sống trước khi coi lần khởi động thành công/thất bại.
+15. **Worker và watchdog:** `kill` tiến trình `gbrain jobs work`: s6 khởi động lại trong vài giây. `kill -9` daemon autopilot: worker vẫn chạy ngay lập tức và watchdog relaunch daemon với `--no-worker` sau tối đa khoảng 3 phút (interval 60 s), log có `[watchdog] autopilot is not running; restart 1/5`. Xác nhận process tree chỉ có một `gbrain jobs work`.
 16. **CRLF:** build với một script rootfs có `\r\n` (giả lập): container vẫn khởi động.
 17. **Mã thoát cont-init:** cho `./.config` không ghi được: log có hướng dẫn của `require_writable` và container thoát; ghi lại mã thoát thật (mục 5, điểm 4).
 18. **Daemon sống qua khởi động:** sau 60 s, `autopilot_alive` đúng (tức `autopilot.pid` trỏ tới process sống) và `gbrain autopilot --status --json` không báo stale.
 19. **Thứ tự khởi động:** `serve` nhận kết nối trước khi `autopilot-watchdog` xác nhận daemon (nhanh hơn entrypoint cũ, xem D5); ghi lại thời gian từ `docker compose up` đến `/health` OK.
-20. **Hành vi quản trị:** `gbrain sources writer status` cho `git_durability` không đổi trước/sau khi chạy (bất biến 8); không có lệnh `gbrain jobs supervisor` nào trong log hoặc tiến trình.
+20. **Hành vi quản trị:** `gbrain sources writer status` cho `git_durability` không đổi trước/sau khi chạy (bất biến 8); không có lệnh `gbrain jobs supervisor` nào trong log hoặc tiến trình; process autopilot có cờ `--no-worker`.
