@@ -323,7 +323,7 @@ Trạng thái trong `/run/gbrain/autopilot-state`:
 | `off` | autopilot tắt, thiếu key, hoặc không có start script | chạy ngay |
 | `ready` | đã chuẩn bị, `autopilot-watchdog` chưa xác nhận daemon | chờ (tối đa 90 s) |
 | `owned` | daemon sống (đã xác nhận `autopilot.pid`), nó tự sinh worker | chờ |
-| `lost` | start script lỗi, daemon không sống sau 30 s, hoặc watchdog bỏ cuộc | chạy |
+| `lost` | start script lỗi, daemon không sống sau 30 s, watchdog bỏ cuộc, hoặc watchdog bị tắt/cấu hình sai trước khi ownership xác nhận | chạy |
 
 `autopilot-watchdog/run` (chuyển logic section 9 sang đây; trạng thái `ready` hoặc `owned` đều được xử lý, để service restart giữa chừng vẫn tiếp tục giám sát):
 
@@ -366,6 +366,7 @@ if [ "$state" = "ready" ]; then
     idle_forever
   fi
   write_state owned
+  state=owned
   echo "Autopilot started (pid $(cat "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || echo '?'))."
   echo "Autopilot status:"
   as_user timeout 30 gbrain autopilot --status --json --brain host 2>&1 | sed 's/^/  /' || true
@@ -373,10 +374,12 @@ fi
 
 if [ "${AUTOPILOT_WATCHDOG:-true}" != "true" ]; then
   echo "[watchdog] disabled (AUTOPILOT_WATCHDOG=${AUTOPILOT_WATCHDOG:-})"
+  [ "$state" = "ready" ] && write_state lost
   idle_forever
 fi
 if ! is_uint "$WD_INTERVAL" || [ "$WD_INTERVAL" -lt 30 ] || ! is_uint "$WD_MAX_RESTARTS"; then
-  echo "  [warn] invalid AUTOPILOT_WATCHDOG_INTERVAL (integer >= 30) or AUTOPILOT_WATCHDOG_MAX_RESTARTS; watchdog NOT armed"
+  echo "  [warn] invalid AUTOPILOT_WATCHDOG_INTERVAL (integer >= 30) or AUTOPILOT_WATCHDOG_MAX_RESTARTS"
+  [ "$state" = "ready" ] && write_state lost
   idle_forever
 fi
 
@@ -406,7 +409,17 @@ while true; do
   rc=0
   launch_autopilot || rc=$?
   if [ "$rc" -eq 0 ]; then
-    echo "[watchdog] start script returned OK"
+    i=0
+    while [ "$i" -lt 6 ] && ! autopilot_alive; do
+      sleep 5
+      i=$((i + 1))
+    done
+    if autopilot_alive; then
+      echo "[watchdog] autopilot restarted"
+      fails=0
+      continue
+    fi
+    echo "[watchdog] start script returned OK but autopilot did not become live within 30 s"
   else
     echo "[watchdog] start script failed (exit $rc)"
   fi
@@ -430,6 +443,14 @@ while :; do
       # watchdog chưa tiến triển sau 90 s: không để container không có worker
       if [ "$waited" -ge 90 ]; then
         echo "[job-worker] autopilot-watchdog did not confirm autopilot within 90 s; starting a worker anyway"
+        break
+      fi
+      ;;
+    owned)
+      # Also provide fallback when the watchdog is disabled or invalid.
+      if ! autopilot_alive; then
+        echo "[job-worker] autopilot is no longer alive; taking over"
+        write_state lost
         break
       fi
       ;;
@@ -607,11 +628,12 @@ ADD https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLA
 ADD https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz.sha256 /tmp/
 RUN set -eu; \
     case "${TARGETARCH}" in amd64) S6_ARCH=x86_64 ;; arm64) S6_ARCH=aarch64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac; \
-    wget -qO /tmp/s6-arch.tar.xz "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${S6_ARCH}.tar.xz" \
-    && wget -qO /tmp/s6-arch.tar.xz.sha256 "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${S6_ARCH}.tar.xz.sha256" \
+    wget -qO "/tmp/s6-overlay-${S6_ARCH}.tar.xz" "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${S6_ARCH}.tar.xz" \
+    && wget -qO "/tmp/s6-overlay-${S6_ARCH}.tar.xz.sha256" "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${S6_ARCH}.tar.xz.sha256" \
     && ( cd /tmp && sha256sum -c s6-overlay-noarch.tar.xz.sha256 ) \
+    && ( cd /tmp && sha256sum -c "s6-overlay-${S6_ARCH}.tar.xz.sha256" ) \
     && tar -C / -Jxpf /tmp/s6-overlay-noarch.tar.xz \
-    && tar -C / -Jxpf /tmp/s6-arch.tar.xz \
+    && tar -C / -Jxpf "/tmp/s6-overlay-${S6_ARCH}.tar.xz" \
     && rm -f /tmp/s6-*
 ```
 
@@ -656,7 +678,7 @@ Người thực hiện chạy được Docker thì thực hiện tất cả; n�
 12. **Chuẩn hóa endpoint:** đặt `OPENAI_BASE_URL=https://example.com` (không có `/v1`): `cat /proc/<pid>/environ` của `serve`, của worker và của tiến trình sync đều thấy `.../v1`; file `~/.gbrain/env` cũng vậy.
 13. **Upgrade:** `docker exec gbrain gbrain upgrade --restart-only --dry-run --json` không có bước `refused` cho serve, worker và autopilot (nếu có, ghi lại bước nào và đã làm gì); `docker exec gbrain ps` chạy được (có `procps`).
 14. **serve/finish:** (a) `kill -TERM` tiến trình `gbrain serve`: container **không** thoát, s6 khởi động lại serve, tiến trình `docker exec` đang chạy vẫn sống; ghi lại mã thoát thật của serve. (b) 5 lần dừng sạch trong 60 s: container thoát. (c) `pkill -9`: container thoát với mã 137.
-15. **Worker và watchdog:** `kill` tiến trình `gbrain jobs work` (khi ở trạng thái `off` hoặc `lost`): s6 khởi động lại nó trong vài giây. `kill -9` daemon autopilot: sau tối đa khoảng 3 phút (interval 60 s) daemon được relaunch và log có `[watchdog] autopilot is not running; restart 1/5`.
+15. **Worker và watchdog:** `kill` tiến trình `gbrain jobs work` (khi ở trạng thái `off` hoặc `lost`): s6 khởi động lại nó trong vài giây. `kill -9` daemon autopilot: sau tối đa khoảng 3 phút (interval 60 s) daemon được relaunch và log có `[watchdog] autopilot is not running; restart 1/5`. Khi watchdog bị tắt/cấu hình sai, kill daemon và xác nhận worker độc lập tiếp quản. Giả lập start script trả mã 0 nhưng daemon chỉ ghi PID sau 25 s: watchdog đợi xác nhận sống trước khi coi lần khởi động thành công/thất bại.
 16. **CRLF:** build với một script rootfs có `\r\n` (giả lập): container vẫn khởi động.
 17. **Mã thoát cont-init:** cho `./.config` không ghi được: log có hướng dẫn của `require_writable` và container thoát; ghi lại mã thoát thật (mục 5, điểm 4).
 18. **Daemon sống qua khởi động:** sau 60 s, `autopilot_alive` đúng (tức `autopilot.pid` trỏ tới process sống) và `gbrain autopilot --status --json` không báo stale.
