@@ -7,7 +7,7 @@ This repository is a Docker wrapper around upstream [`garrytan/gbrain`](https://
 ## Files and current state
 
 - `Dockerfile` builds gbrain from an upstream tag and installs the runtime dependencies.
-- `GBRAIN_VERSION` is the CI pin (`v0.60.785.0` currently).
+- `GBRAIN_VERSION` is the CI pin (`v0.60.807.0` currently).
 - `entrypoint.sh` is the image's real entrypoint.
 - `docker-compose.yml` is a managed-mode deployment template: it references the published image `skywirex/gbrain:latest` (the tag must include the current entrypoint with `GBRAIN_MODE` support), starts its own healthy `pgvector/pgvector:pg16` database, and bind-mounts local state, brain, gbrain config, and SSH keys.
 - `README.md` is the user-facing source of truth for runtime variables and deployment caveats.
@@ -33,6 +33,7 @@ git status --short
 ## Runtime contract
 
 - The entrypoint readiness check is hard-coded to `gbrain-postgres:5432`, even if `DATABASE_URL` names another host.
+- Since upstream `v0.60.806.0` the Postgres driver defaults to TLS (`sslmode=require`, TLS 1.3 minimum) for every non-loopback host and refuses legacy MD5 auth (`allow_md5_auth=true` / `GBRAIN_PG_ALLOW_MD5_AUTH=1` to opt back in); loopback hosts stay SSL-off. The compose `pgvector/pgvector:pg16` container ships with `ssl=on` (self-signed cert) and TLS 1.3, so it connects as-is; an external Postgres without SSL or with TLS 1.2 only needs `sslmode=disable` or `ssl_min_protocol_version=TLSv1.2` in `DATABASE_URL`.
 - Embedding selection is `VOYAGE_API_KEY` → `OPENAI_API_KEY` → `--no-embedding`.
 - Voyage persists as `voyage:voyage-4` with 1024 dimensions; OpenAI persists as `openai:text-embedding-3-large` with 3072 dimensions.
 - `gbrain init` rewrites config, so embedding configuration and paid-run preapproval must be applied after init.
