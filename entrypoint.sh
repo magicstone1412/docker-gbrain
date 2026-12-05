@@ -627,6 +627,26 @@ done) &
 #    profiles, then ~/.gbrain/env last. Mirroring keys into that file gives
 #    non-interactive daemon runs a deterministic override channel.
 # ---------------------------------------------------------------------------
+# Start the jobs worker under gbrain's own supervisor when possible.
+# A bare `gbrain jobs work &` has two problems: nothing relaunches it when it
+# exits (crash, OOM, SIGTERM), and `gbrain upgrade --restart-only` refuses to
+# touch it (restart_refused: "not run by a jobs supervisor"). The supervisor
+# relaunches a crashed worker, and upgrades restart it with the same settings.
+# If the supervisor cannot start, fall back to a bare worker so the container
+# never ends up with no worker at all.
+start_job_worker() {
+  _wrc=0
+  gbrain jobs supervisor start --detach || _wrc=$?
+  if [ "$_wrc" -eq 0 ]; then
+    echo "Job worker started under 'gbrain jobs supervisor' (detached)."
+    return 0
+  fi
+  echo "  [warn] 'gbrain jobs supervisor start --detach' failed (exit $_wrc); starting a bare job worker (gbrain upgrade --restart-only cannot restart it)."
+  gbrain jobs work &
+  JOB_WORKER_PID=$!
+  echo "Job worker started (PID $JOB_WORKER_PID)"
+}
+
 HAS_EMBEDDING_KEY=false
 AUTOPILOT_WORKER_OWNED=false
 if [ -n "$VOYAGE_API_KEY" ] || [ -n "$OPENAI_API_KEY" ]; then
@@ -848,7 +868,7 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
                   if [ "$restarts" -ge "$WD_MAX_RESTARTS" ]; then
                     echo "[watchdog] autopilot still down after $restarts restart(s); giving up."
                     echo "[watchdog] starting a standalone job worker so queued jobs keep running; fix the cause (see autopilot.log) and restart the container."
-                    gbrain jobs work &
+                    start_job_worker
                     break
                   fi
                   restarts=$((restarts + 1))
@@ -868,6 +888,11 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
         else
           echo "  [warn] autopilot.pid does not point to a live process 30 s after start: watchdog NOT armed."
           echo "         Check 'gbrain autopilot --status --json' and $GBRAIN_DIR/autopilot.log."
+          # The start script returned OK but no daemon is alive, so nobody owns a
+          # jobs worker. Without this the container would run only `gbrain serve`
+          # and queued jobs would never be processed. Section 10 starts the worker.
+          echo "  [warn] autopilot is not confirmed alive: falling back to a standalone job worker."
+          AUTOPILOT_WORKER_OWNED=false
         fi
       fi
     fi
@@ -892,9 +917,7 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$AUTOPILOT_WORKER_OWNED" = "false" ]; then
   echo "Starting job worker..."
-  gbrain jobs work &
-  JOB_WORKER_PID=$!
-  echo "Job worker started (PID $JOB_WORKER_PID)"
+  start_job_worker
 fi
 
 # ---------------------------------------------------------------------------
