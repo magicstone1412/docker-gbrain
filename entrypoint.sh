@@ -501,9 +501,11 @@ echo "GBrain mode: $GBRAIN_MODE (brain: $BRAIN_DIR, source: $GBRAIN_SOURCE_ID)"
 
 if [ "$GBRAIN_MODE" = "classic" ]; then
   echo "Starting auto-commit watcher..."
-  (while true; do
+  # set +e: the subshell inherits `set -e`, so one failed `git add` (index.lock
+  # contention) would end this loop silently for the rest of the container life.
+  (set +e; while true; do
     sleep 30
-    cd "$BRAIN_DIR"
+    cd "$BRAIN_DIR" || continue
     if [ -n "$(git status --porcelain)" ]; then
       git add .
       git commit -m "auto: $(date '+%Y-%m-%d %H:%M:%S')" \
@@ -774,6 +776,102 @@ if [ "${AUTOPILOT_ENABLED:-false}" = "true" ]; then
       echo "Autopilot status:"
       timeout 30 gbrain autopilot --status --json --brain host 2>&1 | sed 's/^/  /' || true
     fi
+
+    # >>> autopilot watchdog
+    # AUTOPILOT_WORKER_OWNED=true only means "the start script ran". Nothing
+    # restarted the daemon if it died later (OOM, crash), and the container
+    # stayed up because `gbrain serve` is the main process. This loop checks
+    # that the PID in autopilot.pid is alive and relaunches the start script
+    # when it is not.
+    #   AUTOPILOT_WATCHDOG=false                disable
+    #   AUTOPILOT_WATCHDOG_INTERVAL=120         seconds between checks (min 30)
+    #   AUTOPILOT_WATCHDOG_MAX_RESTARTS=5       consecutive restarts before giving
+    #                                           up and starting a standalone worker
+    # It only checks liveness, so an operator `autopilot pause` (daemon alive,
+    # cycles skipped) is respected and never "fixed".
+    # Safety: it is armed only if autopilot.pid points to a live process within
+    # 30 s of the start. If it does not, the pid-file assumption is unconfirmed
+    # and the watchdog stays off instead of restarting a healthy daemon.
+    AUTOPILOT_WATCHDOG="${AUTOPILOT_WATCHDOG:-true}"
+    WD_INTERVAL="${AUTOPILOT_WATCHDOG_INTERVAL:-120}"
+    WD_MAX_RESTARTS="${AUTOPILOT_WATCHDOG_MAX_RESTARTS:-5}"
+
+    autopilot_alive() {
+      _apid=$(cat "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || true)
+      is_uint "$_apid" && kill -0 "$_apid" 2>/dev/null
+    }
+
+    launch_autopilot() {
+      if [ -n "$START_SCRIPT" ] && [ -x "$START_SCRIPT" ]; then
+        "$START_SCRIPT"
+      elif [ -n "$START_SCRIPT" ] && [ -f "$START_SCRIPT" ]; then
+        sh "$START_SCRIPT"
+      else
+        return 127
+      fi
+    }
+
+    # Remove the lock/pid files of a dead daemon so the relaunch is not refused.
+    # A lock whose PID is still alive is left alone.
+    clear_dead_autopilot_lock() {
+      _lpid=$(cat "$GBRAIN_DIR/autopilot.lock" 2>/dev/null || true)
+      if is_uint "$_lpid" && kill -0 "$_lpid" 2>/dev/null; then
+        return 0
+      fi
+      rm -rf "$GBRAIN_DIR/autopilot.lock" "$GBRAIN_DIR/autopilot.pid"
+    }
+
+    if [ "$AUTOPILOT_WORKER_OWNED" = "true" ] && [ "$AUTOPILOT_WATCHDOG" = "true" ]; then
+      if ! is_uint "$WD_INTERVAL" || [ "$WD_INTERVAL" -lt "${WD_MIN_INTERVAL:-30}" ] || ! is_uint "$WD_MAX_RESTARTS"; then
+        echo "  [warn] invalid AUTOPILOT_WATCHDOG_INTERVAL (integer >= 30) or AUTOPILOT_WATCHDOG_MAX_RESTARTS; watchdog NOT armed"
+      else
+        _i=0
+        while [ "$_i" -lt 6 ] && ! autopilot_alive; do
+          sleep "${WD_ARM_STEP:-5}"
+          _i=$((_i + 1))
+        done
+        if autopilot_alive; then
+          echo "Autopilot watchdog armed (check every ${WD_INTERVAL}s, up to ${WD_MAX_RESTARTS} consecutive restarts)."
+          (
+            set +e
+            fails=0
+            restarts=0
+            sleep "$WD_INTERVAL"
+            while true; do
+              if autopilot_alive; then
+                fails=0
+                restarts=0
+              else
+                fails=$((fails + 1))
+                # two consecutive misses before acting: no restart on a blip
+                if [ "$fails" -ge 2 ]; then
+                  if [ "$restarts" -ge "$WD_MAX_RESTARTS" ]; then
+                    echo "[watchdog] autopilot still down after $restarts restart(s); giving up."
+                    echo "[watchdog] starting a standalone job worker so queued jobs keep running; fix the cause (see autopilot.log) and restart the container."
+                    gbrain jobs work &
+                    break
+                  fi
+                  restarts=$((restarts + 1))
+                  fails=0
+                  echo "[watchdog] autopilot is not running; restart $restarts/$WD_MAX_RESTARTS via $START_SCRIPT"
+                  clear_dead_autopilot_lock
+                  if launch_autopilot; then
+                    echo "[watchdog] start script returned OK"
+                  else
+                    echo "[watchdog] start script failed (exit $?)"
+                  fi
+                fi
+              fi
+              sleep "$WD_INTERVAL"
+            done
+          ) &
+        else
+          echo "  [warn] autopilot.pid does not point to a live process 30 s after start: watchdog NOT armed."
+          echo "         Check 'gbrain autopilot --status --json' and $GBRAIN_DIR/autopilot.log."
+        fi
+      fi
+    fi
+    # <<< autopilot watchdog
   else
     echo "Autopilot skipped — AUTOPILOT_ENABLED=true but no embedding API key is set."
     echo "Set VOYAGE_API_KEY or OPENAI_API_KEY to enable the daemon; chat phases also need Anthropic or OpenAI."
