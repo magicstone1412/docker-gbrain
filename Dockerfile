@@ -3,7 +3,7 @@ WORKDIR /app
 
 ARG GBRAIN_TAG=latest
 
-RUN apt-get update && apt-get install -y git openssh-client gawk coreutils && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y curl git openssh-client gawk coreutils && rm -rf /var/lib/apt/lists/*
 
 RUN set -eu; \
     if [ "${GBRAIN_TAG}" = "latest" ]; then \
@@ -19,10 +19,14 @@ RUN set -eu; \
         echo "Unable to resolve a gbrain version tag from GBRAIN_TAG=${GBRAIN_TAG}" >&2; \
         exit 1; \
     fi; \
-    git clone --depth 1 --branch "${RESOLVED_GBRAIN_TAG}" https://github.com/garrytan/gbrain.git .; \
-    RESOLVED_GBRAIN_COMMIT="$(git rev-parse HEAD)"; \
+    RESOLVED_GBRAIN_COMMIT="$(git ls-remote https://github.com/garrytan/gbrain.git "refs/tags/${RESOLVED_GBRAIN_TAG}^{}" | awk 'NR == 1 { print $1 }')"; \
+    if [ -z "${RESOLVED_GBRAIN_COMMIT}" ]; then \
+        RESOLVED_GBRAIN_COMMIT="$(git ls-remote https://github.com/garrytan/gbrain.git "refs/tags/${RESOLVED_GBRAIN_TAG}" | awk 'NR == 1 { print $1 }')"; \
+    fi; \
+    curl --fail --location --silent --show-error "https://github.com/garrytan/gbrain/archive/refs/tags/${RESOLVED_GBRAIN_TAG}.tar.gz" \
+        | tar -xz --strip-components=1 -C /app; \
     printf 'tag=%s\ncommit=%s\n' "$RESOLVED_GBRAIN_TAG" "$RESOLVED_GBRAIN_COMMIT" > /app/.gbrain-build-info; \
-    echo "Building gbrain from tag ${RESOLVED_GBRAIN_TAG} (${RESOLVED_GBRAIN_COMMIT})"
+    echo "Building gbrain source from tag ${RESOLVED_GBRAIN_TAG} (${RESOLVED_GBRAIN_COMMIT})"
 
 RUN bun install --frozen-lockfile --registry https://registry.npmjs.org
 RUN bun run build

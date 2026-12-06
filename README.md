@@ -6,7 +6,7 @@ This repository contains the image build and the runtime entrypoint. The checked
 
 ## What is in this repository
 
-- `Dockerfile` — multi-stage Bun image build. By default it resolves the newest upstream `v*` tag; CI passes the pinned value from `GBRAIN_VERSION`.
+- `Dockerfile` — multi-stage Bun image build. By default it resolves the newest upstream `v*` tag and downloads that tag's source archive; CI passes the pinned value from `GBRAIN_VERSION`.
 - `entrypoint.sh` — database initialization, embedding configuration, brain-repository setup, sync/embed jobs, optional autopilot, job worker, and the foreground MCP server.
 - `docker-compose.yml` — managed-mode deployment template using the published `skywirex/gbrain:latest` image.
 - `GBRAIN_VERSION` — upstream tag used by CI (`v0.60.811.0` currently).
