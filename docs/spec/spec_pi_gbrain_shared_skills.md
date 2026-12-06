@@ -113,14 +113,18 @@ Out of scope:
 
 ## 5. Runtime and Repository Integration
 
-No runtime variable or entrypoint behavior is introduced by this SPEC alone.
+The runtime control for this feature is `GBRAIN_SKILLS`, accepting only `true` or `false` and defaulting to `false` in both the entrypoint and Compose configuration. Invalid values MUST fail startup with a clear error.
+
+When `GBRAIN_SKILLS=false`, Pi's `gbrain://skills` resource MUST return an empty catalog and MUST NOT return skill bodies, manifests, or assets. This is a read-visibility switch only: it MUST NOT delete or modify canonical skill files, published revisions, migration state, publication policy, or grants. Re-enabling the variable MUST make still-authorized published skills discoverable again, subject to the current GBrain policy and authorization. When `GBRAIN_SKILLS=true`, normal GBrain catalog, publication, and authorization rules apply; the variable MUST NOT itself grant access or publish content.
+
+This contract requires support in the pinned GBrain application because this repository wraps upstream source and does not contain the MCP resource implementation. The variable MUST NOT be treated as effective until the exact image is verified to apply it to `gbrain://skills`; if the pinned binary cannot do so, implementation requires an upstream-supported configuration or an approved image/version change. A wrapper-only environment variable that the resource handler ignores does not satisfy this SPEC.
 
 If a later implementation adds seeding or startup checks:
 
 - Keep changes limited to the image, entrypoint, Compose, and documentation boundaries of this repository.
 - Do not put skill logic in upstream application code, which is not maintained locally.
 - Preserve existing brain data and current classic/managed sync semantics.
-- Document any runtime variable, startup step, mount, or image/version change in `README.md` and `AGENTS.md` in the same change.
+- Document `GBRAIN_SKILLS`, its `false` default, its resource-visibility behavior, and any other runtime variable, startup step, mount, or image/version change in `README.md` and `AGENTS.md` in the same change.
 - Preserve Compose's published-image model unless a separate deployment decision approves local builds.
 - Never log credentials, tokens, or credential-bearing URLs.
 
@@ -128,6 +132,10 @@ If a later implementation adds seeding or startup checks:
 
 | Condition | Required behavior |
 |---|---|
+| `GBRAIN_SKILLS` unset | Treat as `false`; `gbrain://skills` returns an empty catalog. |
+| `GBRAIN_SKILLS=false` | Return an empty catalog and no skill bodies, manifests, or assets; preserve canonical files, revisions, policy, and grants. |
+| `GBRAIN_SKILLS=true` | Apply normal GBrain catalog, publication, and authorization rules; do not grant access or publish by setting the variable. |
+| Invalid `GBRAIN_SKILLS` value | Fail startup with a clear validation error. |
 | No configured seed set | Do not seed upstream skills implicitly. |
 | Existing target skill file | Preserve bytes; do not overwrite; if it conflicts with the reviewed seed closure, add nothing from the affected seed pack. |
 | Existing manifest declares a compatible seed skill | Preserve the manifest; add only absent files in that already-declared, validated closure. |
@@ -146,24 +154,29 @@ If a later implementation adds seeding or startup checks:
 Implementation conforms only when all applicable criteria pass against disposable state:
 
 1. The selected allowlist is explicit, reviewed, and smaller than the complete upstream collections; no unselected upstream skills appear in the published catalog.
-2. The exact application image version and skill source revision are recorded, and their layout/manifest compatibility is demonstrated.
-3. Every seed entry has an exact reviewed file closure; paths, link types, depth, file count, per-file bytes, and total bytes are validated against limits verified for the pinned binary before any writes.
-4. A first-run seed uses no network and creates only allowlisted, absent files.
-5. Repeated startup, container recreation, and image upgrade preserve all pre-existing custom skills and manifests byte-for-byte.
-6. Existing valid manifests permit seeding only of already-declared compatible skill closures; undeclared skills, malformed manifests, and unmanifested pre-existing skills cause a conflict with no partial additions.
-7. A deliberate conflict test proves that an existing file is never overwritten and produces the documented error/warning.
-8. The GBrain source migration/adoption and publication policy are verified using the pinned binary and disposable database/content root.
-9. An authorized Pi principal enumerates the catalog through `gbrain://skills` and reads a selected skill at the exact returned revision.
-10. An unauthorized principal cannot read the protected catalog/body/assets.
-11. A stale revision cannot cause same-name substitution from a different source; catalog refresh behavior is verified.
-12. Adding, editing, and removing a skill through the supported publication flow result in the expected catalog revision/tombstone; raw filesystem changes are not mistaken for publication.
-13. Skill instructions do not add MCP permissions or cause automatic code/script execution.
-14. Static checks (`sh -n` and `git diff --check`) pass for any shell/config changes; Docker/runtime tests use disposable resources only.
+2. `GBRAIN_SKILLS` defaults to `false` in entrypoint and Compose; unset/false returns an empty `gbrain://skills` catalog without changing canonical content or authorization state, and true exposes only skills allowed by normal GBrain policy and grants.
+3. The exact application image version and skill source revision are recorded, and their layout/manifest compatibility is demonstrated.
+4. Every seed entry has an exact reviewed file closure; paths, link types, depth, file count, per-file bytes, and total bytes are validated against limits verified for the pinned binary before any writes.
+5. A first-run seed uses no network and creates only allowlisted, absent files.
+6. Repeated startup, container recreation, and image upgrade preserve all pre-existing custom skills and manifests byte-for-byte.
+7. Existing valid manifests permit seeding only of already-declared compatible skill closures; undeclared skills, malformed manifests, and unmanifested pre-existing skills cause a conflict with no partial additions.
+8. A deliberate conflict test proves that an existing file is never overwritten and produces the documented error/warning.
+9. The GBrain source migration/adoption and publication policy are verified using the pinned binary and disposable database/content root.
+10. An authorized Pi principal enumerates the catalog through `gbrain://skills` and reads a selected skill at the exact returned revision.
+11. An unauthorized principal cannot read the protected catalog/body/assets.
+12. A stale revision cannot cause same-name substitution from a different source; catalog refresh behavior is verified.
+13. Adding, editing, and removing a skill through the supported publication flow result in the expected catalog revision/tombstone; raw filesystem changes are not mistaken for publication.
+14. Skill instructions do not add MCP permissions or cause automatic code/script execution.
+15. Static checks (`sh -n` and `git diff --check`) pass for any shell/config changes; Docker/runtime tests use disposable resources only.
 
 ## 8. Required Test Matrix
 
 | Test | Setup | Pass condition |
 |---|---|---|
+| Skills disabled | Published skills exist; `GBRAIN_SKILLS` unset and then `false` | `gbrain://skills` returns an empty catalog and no body/manifest/asset; canonical files, revisions, policy, and grants remain unchanged. |
+| Skills enabled | Published skills exist; `GBRAIN_SKILLS=true`; authorized Pi principal | Catalog and authorized revision-bound reads work under normal GBrain policy. |
+| Skills re-enabled | Disable, then enable without modifying canonical data | Previously published, still-authorized skills become discoverable again. |
+| Invalid feature flag | Set `GBRAIN_SKILLS` to an unsupported value | Startup fails clearly; no content or authorization state changes. |
 | Fresh seed | Empty disposable brain; seed enabled | Only the exact allowlisted closure appears; the validated manifest is installed last; no network fetch. |
 | Seed disabled | Empty disposable brain; seed disabled | No skill files are added by the image. |
 | Existing declared skill | Valid compatible manifest already declares the seed skill; one declared file is absent | Manifest bytes remain identical; only the absent file is seeded. |
@@ -184,12 +197,13 @@ Implementation conforms only when all applicable criteria pass against disposabl
 Do not begin runtime implementation until these are resolved:
 
 1. **Allowlist:** names, provenance, exact relative file closure, and required assets for each initial seed.
-2. **Version compatibility:** whether GBrain `v0.60.809.0` supports this shared-skills resource and the candidate source commit's manifest/layout.
-3. **Canonical layout and limits:** exact content-root ownership, manifest schema, path/link/depth rules, and inventory file/count/byte limits required by the pinned binary.
-4. **Publication procedure:** exact migration/adoption, source policy, catalog projection, Pi grant, and any required MCP surface setting.
-5. **Pi behavior:** exact resource protocol, pagination, revision handling, and caching behavior.
-6. **Conflict/default policy:** seed default for fresh deployments and fatal-versus-warning behavior for manifest, file, and unsafe-closure conflicts.
-7. **Verification environment:** disposable PostgreSQL, content root, and independent Pi principals; no production `.config`, brain, or credentials.
+2. **Feature-flag compatibility:** verify the pinned GBrain binary honors `GBRAIN_SKILLS=false` by returning an empty `gbrain://skills` catalog without mutating canonical content, policy, grants, or publication state; verify `true` restores authorized discovery.
+3. **Version compatibility:** whether GBrain `v0.60.809.0` supports this shared-skills resource and the candidate source commit's manifest/layout.
+4. **Canonical layout and limits:** exact content-root ownership, manifest schema, path/link/depth rules, and inventory file/count/byte limits required by the pinned binary.
+5. **Publication procedure:** exact migration/adoption, source policy, catalog projection, Pi grant, and any required MCP surface setting.
+6. **Pi behavior:** exact resource protocol, pagination, revision handling, and caching behavior.
+7. **Conflict/default policy:** seed default for fresh deployments and fatal-versus-warning behavior for manifest, file, and unsafe-closure conflicts.
+8. **Verification environment:** disposable PostgreSQL, content root, and independent Pi principals; no production `.config`, brain, or credentials.
 
 Any gate that cannot be verified against the pinned image must remain explicitly unsupported or require a GBrain image upgrade; it must not be filled by assumptions from current upstream `master` documentation.
 
