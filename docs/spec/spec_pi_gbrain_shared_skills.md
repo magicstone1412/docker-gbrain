@@ -1,7 +1,8 @@
 ---
-spec_version: 0.2.0
+spec_version: 0.2.1
 date: 2026-12-06
-status: draft-needs-version-verification
+status: draft-blocked-pending-upstream-and-pi-verification
+reviewed_on: 2026-12-06
 upstream:
   gbrain_version: v0.60.809.0
 consumer: Pi agent via GBrain MCP resource gbrain://skills
@@ -39,6 +40,7 @@ Out of scope:
 ## 3. Terms
 
 - **Seed set**: explicitly allowlisted skill files packaged with or otherwise locally available to the image for optional first-run initialization.
+- **Seed pack**: the complete reviewed seed set and its manifest in one seed operation. Conflict preflight and skip behavior apply to the whole pack, even when it contains multiple skills.
 - **Canonical skill**: a skill revision published and exposed by GBrain's shared-skills mechanism.
 - **Brain content root**: the persistent content source mounted at `/data/brain` by the current deployment.
 - **Pi principal**: the separately authorized MCP identity used by the Pi installation.
@@ -68,9 +70,9 @@ Out of scope:
 ### 4.3 Seed behavior
 
 1. If seeding is implemented, it is permitted only for entries in the reviewed allowlist, using their exact enumerated file closure; recursive directory copies and unreviewed files are forbidden. Seeding is not required to enable shared-skill discovery.
-2. If seeding is implemented, before writing anything startup MUST validate the complete local seed closure and all target conflicts against the pinned manifest schema and inventory limits. Reject unsafe paths, symlinks, hard links, excessive directory depth, and any file/count/total-byte limit violation; perform no seed writes if validation fails.
-3. Seeding MUST be idempotent and limited to genuinely absent target files. Existing files MUST retain their exact bytes.
-4. An existing manifest is a pack boundary and MUST never be modified by seeding. Additional seed files may be added only when the valid existing manifest already declares that exact skill and compatible file closure under the pinned schema. If it does not declare the seed, or is malformed, incompatible, or conflicts with the seed, report a conflict and add no files from that seed pack.
+2. If seeding is implemented, before writing anything startup MUST preflight the complete seed pack: its local closure, manifest compatibility, inventory limits, and every target path. Reject unsafe paths, symlinks, hard links, excessive directory depth, and any file/count/total-byte limit violation. A target conflicts if it exists with bytes different from the seed, has an incompatible type, or violates the manifest boundary. If any target conflicts, perform no writes from the seed pack.
+3. Only after the whole seed pack passes preflight may seeding add genuinely absent target files. Existing files MUST retain their exact bytes; an existing target with identical bytes is preserved and is not a conflict.
+4. An existing manifest is a pack boundary and MUST never be modified by seeding. Additional seed files may be added only when the valid existing manifest already declares that exact skill and compatible file closure under the pinned schema and every target in the seed pack passed preflight. If it does not declare the seed, is malformed, incompatible, or any target conflicts with the seed, report a conflict and add no files from that seed pack.
 5. If no manifest exists, seed only when the brain root has no pre-existing skill-pack files that would become unmanifested or be claimed by the new manifest. Validate the complete reviewed manifest and file closure first, write only absent files, and install the new manifest last. Existing skill-pack files without a manifest are a conflict; preserve them and add nothing.
 6. A conflict MUST preserve all existing content and prevent partial additions from the affected seed pack. Fatal-versus-warning startup behavior MUST be selected and documented before implementing seeding.
 7. Seeding MUST occur only after the persistent brain root is available and initialized, and before any required publication/sync step. Exact ordering depends on the pinned GBrain workflow.
@@ -89,16 +91,14 @@ Out of scope:
 7. Pi MUST use the qualified identity and immutable revision returned by the catalog for subsequent body/asset reads. Ambiguous unqualified skill names MUST NOT be used to select content.
 8. Authorization or policy denial MUST fail closed: Pi receives no body/assets it is not authorized to read.
 
-**Verified for GBrain `v0.60.809.0`:** shared skills are exposed through `gbrain://skills` on a supporting MCP surface; the remote publication gate is `mcp.publish_skills` (default off). When disabled, the resource is not advertised and direct resource reads are denied; it does not return an empty catalog. When enabled, normal GBrain authorization and publication rules still apply. The Pi client must use catalog-returned qualified identities and revisions.
-
-**Open gate:** verify Pi's resource-read implementation and the exact migration/adoption, policy, principal grants, and MCP surface configuration against the deployed binary and client.
+**Blocking verification gate:** Before implementation, verify against the deployed `v0.60.809.0` image that `mcp.publish_skills` exists, its remote default is `false`, and disabled/enabled behavior matches this specification. Record the command/output or disposable-runtime test evidence in the implementation change. Also verify the exact migration/adoption, policy, principal grants, resource URI payload, MCP surface configuration, and Pi resource-read implementation. Until then, this paragraph is a proposed contract based on upstream documentation, not verified runtime evidence.
 
 ### 4.5 Pi read behavior
 
 1. Pi MUST be able to request `gbrain://skills` using its configured GBrain MCP connection.
 2. The catalog MUST identify available skills sufficiently for selection and return the qualified identity and revision required for a revision-bound read.
 3. Pi MUST retrieve only relevant skill bodies and declared, authorized assets; it SHOULD NOT fetch the full body of every skill on every prompt.
-4. If the catalog is empty, unavailable, unauthorized, or unsupported by the connected server, Pi MUST continue without pretending a skill was loaded. The failure MUST be observable to the operator without logging secrets.
+4. If the catalog is empty, unavailable, unauthorized, or unsupported by the connected server, Pi MUST continue without pretending a skill was loaded. A successful empty catalog is distinct from discovery failure: Pi MUST emit a non-secret operator-visible diagnostic for unavailable, unauthorized, or unsupported discovery, including the classification and a sanitized server label plus resource URI. Diagnostics MUST NOT include URL userinfo/query values, authorization headers, tokens, or returned skill content. Pi MUST emit no failure diagnostic for a successful empty catalog.
 5. If a requested revision is stale or unavailable, Pi MUST refresh/re-enumerate the authorized catalog and retry only with a currently returned identity/revision. It MUST NOT silently substitute a same-named skill from another source.
 6. Skill content MUST NOT be executed merely because it was read. Any action remains subject to Pi's existing tools, permissions, and user/task policy.
 
@@ -114,9 +114,9 @@ Out of scope:
 
 ## 5. Runtime and Repository Integration
 
-Shared-skill MCP visibility MUST use GBrain's existing `mcp.publish_skills` setting, not a wrapper-only `GBRAIN_SKILLS` variable. For the pinned remote HTTP deployment, keep the upstream default (`false`) unless an operator explicitly enables publication. Disabled means `gbrain://skills` is not advertised and direct reads are denied, not that an empty catalog is returned. Enabling `mcp.publish_skills` exposes the supported discovery surface only; it MUST NOT grant a Pi principal access, publish local files, or change skill content. Normal GBrain source policy, publication state, and per-principal authorization remain authoritative.
+Subject to the blocking verification gate in section 4.4, shared-skill MCP visibility MUST use GBrain's `mcp.publish_skills` setting, not a wrapper-only `GBRAIN_SKILLS` variable. The intended deployment default is disabled (`false`), but the pinned binary's actual default is unverified and MUST be confirmed before implementation. Disabled is expected to mean `gbrain://skills` is not advertised and direct reads are denied, not that an empty catalog is returned. Enabling the setting MUST expose only the supported discovery surface; it MUST NOT grant a Pi principal access, publish local files, or change skill content. Normal GBrain source policy, publication state, and per-principal authorization remain authoritative.
 
-Do not add Compose/entrypoint code that rewrites this policy at every startup. Operators enable or disable it through the GBrain-supported configuration workflow. This keeps the setting persistent and avoids startup silently overriding operator policy. If the pinned binary lacks this setting or its documented behavior, the feature remains unsupported until an approved image/version change; a no-op environment variable is not a substitute.
+Do not add Compose/entrypoint code that rewrites this policy at every startup. Operators enable or disable it through the GBrain-supported configuration workflow after the gate is verified. This keeps the setting persistent and avoids startup silently overriding operator policy. If the pinned binary lacks the setting or the expected behavior, the feature remains unsupported until an approved image/version change; a no-op environment variable is not a substitute.
 
 Seeding, if separately implemented, MUST remain an optional one-time initialization of absent local content and MUST NOT toggle `mcp.publish_skills` or publish content implicitly.
 
@@ -133,11 +133,11 @@ If a later implementation adds seeding or startup checks:
 
 | Condition | Required behavior |
 |---|---|
-| `mcp.publish_skills=false` | Do not advertise `gbrain://skills`; deny direct resource reads; preserve content, revisions, policy, and grants. |
-| `mcp.publish_skills=true` | Expose shared-skill discovery under normal GBrain publication and authorization rules; setting it alone does not grant a principal access or publish content. |
+| `mcp.publish_skills=false` after gate verification | Do not advertise `gbrain://skills`; deny direct resource reads; preserve content, revisions, policy, and grants. |
+| `mcp.publish_skills=true` after gate verification | Expose shared-skill discovery under normal GBrain publication and authorization rules; setting it alone does not grant a principal access or publish content. |
 | No configured seed set | Do not seed upstream skills implicitly. |
-| Existing target skill file | Preserve bytes; do not overwrite; if it conflicts with the reviewed seed closure, add nothing from the affected seed pack. |
-| Existing manifest declares a compatible seed skill | Preserve the manifest; add only absent files in that already-declared, validated closure. |
+| Any target in a seed pack conflicts | Preserve all existing bytes and add no files from that seed pack, including otherwise absent targets. |
+| Existing manifest declares a compatible seed skill and the whole pack is conflict-free | Preserve the manifest; add only absent files in that already-declared, validated closure. |
 | Existing manifest omits the seed skill or conflicts with it | Report conflict; preserve all existing content and add no files from that seed pack. |
 | Existing malformed/incompatible manifest or unmanifested skill-pack files | Report conflict; preserve all existing content and add nothing. |
 | Unsafe or over-limit seed closure | Reject before writing any seed files; report the offending path/limit without exposing secrets. |
@@ -152,14 +152,14 @@ If a later implementation adds seeding or startup checks:
 
 Implementation conforms only when all applicable criteria pass against disposable state:
 
-1. The selected allowlist is explicit, reviewed, and smaller than the complete upstream collections; no unselected upstream skills appear in the published catalog.
-2. With `mcp.publish_skills=false`, the resource is not advertised and direct reads are denied without changing canonical content or authorization state. With it enabled, only skills allowed by normal GBrain publication and principal authorization are readable; no wrapper flag or startup policy rewrite is introduced.
+1. Any implemented seed set is explicit, reviewed, and smaller than the complete upstream collections; no unselected upstream skills appear in the published catalog.
+2. Disposable-runtime evidence records whether `mcp.publish_skills` exists and its default/disabled/enabled resource behavior. Only if it matches the proposed contract may the implementation use it: disabled does not advertise the resource and denies direct reads without changing canonical content or authorization state; enabled exposes only skills allowed by normal publication and principal authorization. No wrapper flag or startup policy rewrite is introduced.
 3. The exact application image version and seed source revision (if seeding is implemented) are recorded, and their layout/manifest compatibility is demonstrated.
 4. If seeding is implemented, every seed entry has an exact reviewed file closure; paths, link types, depth, file count, per-file bytes, and total bytes are validated against limits verified for the pinned binary before any writes.
 5. If seeding is implemented, a first-run seed uses no network and creates only allowlisted, absent files.
 6. Repeated startup, container recreation, and image upgrade preserve all pre-existing custom skills and manifests byte-for-byte.
-7. If seeding is implemented, existing valid manifests permit seeding only of already-declared compatible skill closures; undeclared skills, malformed manifests, and unmanifested pre-existing skills cause a conflict with no partial additions.
-8. If seeding is implemented, a deliberate conflict test proves that an existing file is never overwritten and produces the documented error/warning.
+7. If seeding is implemented, existing valid manifests permit seeding only of already-declared compatible skill closures. Any undeclared skill, malformed manifest, unmanifested pre-existing file, or conflicting target causes the entire seed pack (the full reviewed allowlist for that operation) to be skipped with no partial additions.
+8. If seeding is implemented, a deliberate mixed-target conflict test proves that one conflicting existing file prevents both overwrite and addition of another otherwise-absent file, including when those targets belong to different skills in the same seed pack, with the documented error/warning.
 9. The GBrain source migration/adoption and publication policy are verified using the pinned binary and disposable database/content root.
 10. An authorized Pi principal enumerates the catalog through `gbrain://skills` and reads a selected skill at the exact returned revision.
 11. An unauthorized principal cannot read the protected catalog/body/assets.
@@ -178,15 +178,16 @@ Implementation conforms only when all applicable criteria pass against disposabl
 | Unauthorized principal | `mcp.publish_skills=true`; Pi principal lacks read/follow authorization | Catalog/body/assets are denied without leakage. |
 | Fresh seed (optional) | Empty disposable brain; approved seed mechanism enabled | Only the exact allowlisted closure appears; the validated manifest is installed last; no network fetch. |
 | No seed mechanism | Empty disposable brain; image has no approved seed implementation | No skill files are added by the image. |
-| Existing declared skill (optional seeding) | Valid compatible manifest already declares the seed skill; one declared file is absent | Manifest bytes remain identical; only the absent file is seeded. |
+| Existing declared skill (optional seeding) | Valid compatible manifest already declares the seed skill; one declared file is absent; no target conflicts | Manifest bytes remain identical; only the absent file is seeded. |
 | Existing undeclared skill entry (optional seeding) | Valid manifest omits a selected seed skill | Conflict is reported; no files from that seed pack are added; existing bytes remain identical. |
 | Existing unmanifested skill files (optional seeding) | Pre-create skill-pack files without a manifest | Conflict is reported; no manifest or seed files are added. |
 | Malformed/incompatible manifest (optional seeding) | Pre-create malformed or unsupported manifest | Conflict is reported; manifest and all other bytes remain identical. |
-| Seed conflict (optional seeding) | Pre-create an allowlisted path with different content | No overwrite or partial additions from that seed pack; expected diagnostic/exit behavior. |
+| Mixed-target seed conflict (optional seeding) | Pre-create one allowlisted path with different content and leave another path absent | No overwrite and no addition of the absent target; no partial additions from that seed pack; expected diagnostic/exit behavior. |
 | Unsafe seed closure (optional seeding) | Include traversal/absolute paths, symlink, hard link, excessive depth, or over-limit files/count/bytes | Preflight rejects the closure before writing any seed file and reports the failed check. |
 | Restart and image upgrade | Publish/customize content, restart/recreate with same and newer image | No silent body/manifest changes. |
 | Authorized Pi read | Properly authorized disposable Pi principal | Catalog and selected revision-bound body are readable. |
 | Unauthorized read | Principal without required authorization | Catalog/body is denied without leakage. |
+| Discovery failure diagnostic | Use an unsupported server, unavailable endpoint, and an unauthorized principal; separately return a successful empty catalog | Pi emits a non-secret diagnostic classified as unsupported, unavailable, or unauthorized for each failure, with sanitized server/resource context and no credentials or skill content; it emits no failure diagnostic for the successful empty catalog. |
 | Unsupported surface/server | Disable required surface or use older server fixture | No fabricated local fallback; clear unavailable state. |
 | Revision change/removal | Publish edit and tombstone using supported API | New revision/removal is reflected; stale reads handled correctly. |
 | Network isolation | Disable outbound network during startup | Seeding and startup behavior remain correct. |
@@ -202,7 +203,7 @@ Do not begin runtime implementation until these are resolved:
 5. **Seed conflict policy:** only if seeding is implemented, select fresh-deployment default and fatal-versus-warning behavior for conflicts.
 6. **Verification environment:** use disposable PostgreSQL, content root, and independent Pi principals; never production `.config`, brain, or credentials.
 
-Shared-skill resource and publication-gate behavior are documented by the pinned upstream release. Any remaining gate that cannot be verified against the deployed image/client must remain unsupported; do not fill gaps with assumptions from current upstream `master`.
+The proposed shared-skill resource and publication-gate behavior is described in the [pinned upstream shared-skills guide](https://github.com/garrytan/gbrain/blob/v0.60.809.0/docs/guides/shared-brain-skills.md), but it is not runtime-verified in this repository. No disposable-runtime evidence for the setting's existence, default, or resource behavior is recorded here. Any gate that cannot be verified against the deployed image/client must remain unsupported; do not fill gaps with assumptions from current upstream `master`.
 
 ## 10. Relationship to the Plan
 
@@ -211,4 +212,5 @@ Shared-skill resource and publication-gate behavior are documented by the pinned
 ## 11. Change History
 
 - `0.1.0` (2026-12-06): initial draft.
-- `0.2.0` (2026-12-06): removed the unsupported `GBRAIN_SKILLS` contract; use GBrain's `mcp.publish_skills` gate, with disabled-resource semantics and authorization unchanged. Made seeding explicitly optional and aligned seed provenance with the pinned release.
+- `0.2.0` (2026-12-06): removed the unsupported `GBRAIN_SKILLS` contract; proposed use of `mcp.publish_skills`, with disabled-resource semantics and authorization unchanged. Made seeding explicitly optional and aligned seed provenance with the pinned release.
+- `0.2.1` (2026-12-06): made seed conflicts pack-wide across the complete allowlist; marked publication-gate behavior as blocked pending runtime evidence; distinguished documentation from runtime evidence; and defined sanitized Pi diagnostics that distinguish discovery failures from a successful empty catalog.
