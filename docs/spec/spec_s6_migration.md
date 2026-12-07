@@ -29,9 +29,9 @@ changes:
       - bất biến 3 sửa lại: file ssh được Include phải thuộc root (ssh từ chối owner khác root/người gọi); 00-identity ghi /etc/ssh/ssh_config.d/50-gbrain.conf bằng root
   - version: 0.2.0
     items:
-      - bất biến 10 (lock ghi nhận ở /root/.gbrain: chmod o+x /root, giữ mount /root/.gbrain)
+      - [historical, superseded by 0.3.1] bất biến 10 (lock ghi nhận ở /root/.gbrain: chmod o+x /root, giữ mount /root/.gbrain)
       - bất biến 11 (docker exec không đi qua s6)
-      - 00-identity thêm bước chmod o+x /root
+      - [historical, superseded by 0.3.1] 00-identity thêm bước chmod o+x /root
       - nghiệm thu mục 9 (lock đã ghi nhận); compose giữ hai mount cùng ./.config
   - version: 0.1.0
     items:
@@ -629,7 +629,8 @@ RUN set -eu; \
       "/tmp/s6-overlay-noarch.tar.xz:/tmp/s6-overlay-noarch.tar.xz.sha256" \
       "/tmp/s6-overlay-${S6_ARCH}.tar.xz:/tmp/s6-overlay-${S6_ARCH}.tar.xz.sha256"; do \
         archive=${pair%%:*}; checksum=${pair#*:}; expected=${archive##*/}; \
-        grep -Eq "^[0-9a-fA-F]{64}[[:space:]]+[*]?${expected}$" "$checksum" || { echo "invalid checksum file $checksum" >&2; exit 1; }; \
+        nonempty_lines=$(grep -Ec '[^[:space:]]' "$checksum") || { echo "invalid checksum file $checksum" >&2; exit 1; }; \
+        [ "$nonempty_lines" -eq 1 ] && grep -Eq "^[0-9a-fA-F]{64}[[:space:]]+[*]?${expected}$" "$checksum" || { echo "invalid checksum file $checksum" >&2; exit 1; }; \
         ( cd /tmp && sha256sum -c "${checksum##*/}" ); \
     done; \
     tar -C / -Jxpf /tmp/s6-overlay-noarch.tar.xz; \
@@ -637,7 +638,7 @@ RUN set -eu; \
     rm -f /tmp/s6-*
 ```
 
-  Đây là build gate: ví dụ trên tải tường minh cả hai archive và cả hai checksum; `grep` bắt buộc mỗi checksum có đúng một SHA-256 64 ký tự và đúng tên archive (dấu `*` tùy định dạng release), sau đó `sha256sum -c` phải thành công trước khi giải nén. Nếu release dùng định dạng/tên khác, phải sửa bước chuẩn hóa và validation cùng lúc, ghi lại bằng chứng, rồi mới cho phép build. Không dùng remote `ADD`; xác minh `wget` có trong base image hoặc cài đặt nó.
+  Đây là build gate: ví dụ trên tải tường minh cả hai archive và cả hai checksum; `grep` bắt buộc checksum chỉ có đúng một dòng không rỗng, dòng đó chứa đúng một SHA-256 64 ký tự và đúng tên archive (dấu `*` tùy định dạng release), sau đó `sha256sum -c` phải thành công trước khi giải nén. Nếu release dùng định dạng/tên khác, phải sửa bước chuẩn hóa và validation cùng lúc, ghi lại bằng chứng, rồi mới cho phép build. Không dùng remote `ADD`; xác minh `wget` có trong base image hoặc cài đặt nó.
 - `COPY rootfs/ /`, rồi strip CRLF **và** đặt quyền cho mọi script mới (shebang có `\r` làm container không khởi động được; Dockerfile hiện chỉ strip `entrypoint.sh`):
 
 ```dockerfile
