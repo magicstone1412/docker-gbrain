@@ -104,7 +104,7 @@ rootfs/
 
 `/etc/ssh/ssh_config.d/50-gbrain.conf` **không** nằm trong rootfs và **không** được tạo ở Dockerfile: `35-ssh` ghi nó lúc chạy (mục 4.6).
 
-Quy ước chung: mọi script bắt đầu bằng `#!/command/with-contenv sh` (VERIFY: đường dẫn `/command/` đúng với phiên bản đã chọn), dùng **`set -e`** (xem bất biến 12), `. /etc/gbrain/lib.sh` và `cd /app` (entrypoint chạy với `WORKDIR /app`; VERIFY xem có script nào phụ thuộc cwd).
+Quy ước chung: mọi script bắt đầu bằng `#!/command/with-contenv sh` (VERIFY: đường dẫn `/command/` đúng với phiên bản đã chọn), dùng **`set -e`** (xem bất biến 12), `. /etc/gbrain/lib.sh` và `cd /app` (entrypoint chạy với `WORKDIR /app`; VERIFY xem có script nào phụ thuộc cwd). Với mọi lệnh được thiết kế là best-effort/warn-and-continue, phải đặt trong `if`, `||` hoặc xử lý mã thoát tường minh; không gọi trực tiếp dưới `set -e`. Rà soát từng lệnh init/service có hành vi này trước khi chốt script, đặc biệt autopilot install, refresh, embed, git add, status/health checks và thao tác SSH/Git tùy chọn.
 
 ## 4. Phác các script chính
 
@@ -199,7 +199,7 @@ launch_autopilot() {
    nếu `id -u` khác 0 (container khởi động thẳng bằng user thường): in thông báo rõ "không hỗ trợ, dùng PUID/PGID" và exit 2
 3) HOME="$GBRAIN_HOME" nếu đặt; export_env HOME / PUID / PGID / GBRAIN_DIR ($GBRAIN_HOME/.gbrain) / BRAIN_DIR / GBRAIN_MODE / GBRAIN_SOURCE_ID / GBRAIN_REFRESH_UPSTREAM
 4) mkdir -p TARGET_HOME, $GBRAIN_HOME/.gbrain, BRAIN_DIR, /run/gbrain (root, 0755)
-5) chmod o+x /root    (chỉ khi PUID != 0; xem bất biến 10)
+5) chmod o+x /root (chỉ khi PUID != 0; xem bất biến 10). Đây cho phép mọi user trong container traverse `/root` và truy cập các đường dẫn đã biết dưới đó, gồm dữ liệu mount `.config`; không coi dữ liệu đó là kín. Trước khi chấp nhận phải đánh giá group/ACL hoặc mount/path hẹp hơn để giữ lock tương thích.
 6) rm -rf "${SSH_RUNTIME_DIR:-/home/gbrain/.ssh-runtime}"     # tránh thư mục cũ thuộc uid khác
 7) khi PUID != 0: fix_owner (find-based, recursive) cho .gbrain và BRAIN_DIR; shallow cho HOME và cha của BRAIN_DIR
    Lưu ý: /home/gbrain/.gbrain và /root/.gbrain là CÙNG thư mục host, nên chown một lần là đủ cho cả hai
@@ -308,9 +308,8 @@ Giữ logic section 9 cho đến hết bước mirror env, **không** chạy sta
 
 - `AUTOPILOT_ENABLED` khác `true`: in "Autopilot disabled ...", `write_state off`.
 - Không có `VOYAGE_API_KEY`/`OPENAI_API_KEY`: in "Autopilot skipped — ...", `write_state off`.
-- Ngược lại: dọn `autopilot.lock`/`autopilot.pid` cũ, xoay `autopilot.log` (giữ 5 bản), chạy `as_user gbrain autopilot --install --yes --no-inject --brain host` để tạo/cập nhật env và metadata, rồi mirror env vào `~/.gbrain/env` (dùng giá trị đã chuẩn hóa, xem bất biến 13). Không cần parse hoặc chạy `Start script:` vì wrapper đó không truyền `--no-worker`.
-  - Install thành công với embedding key: `write_state ready`.
-  - Install lỗi hoặc không đủ điều kiện: ghi `write_state off`/`lost` tùy nguyên nhân; worker vẫn chạy.
+- Ngược lại: dọn `autopilot.lock`/`autopilot.pid` cũ, xoay `autopilot.log` (giữ 5 bản), chạy `as_user gbrain autopilot --install --yes --no-inject --brain host` để tạo/cập nhật env và metadata. Bắt mã thoát bằng `if ...; then ...; else rc=$?; ...; fi` để `set -e` không thoát trước khi ghi trạng thái.
+- Chỉ khi install thành công mới mirror env vào `~/.gbrain/env` (dùng giá trị đã chuẩn hóa, xem bất biến 13) và `write_state ready`. Install lỗi thì log mã thoát và `write_state lost`; không cho watchdog chạy daemon với metadata/env chưa hoàn chỉnh. Không đủ điều kiện thì `write_state off`; worker vẫn chạy. Không cần parse hoặc chạy `Start script:` vì wrapper đó không truyền `--no-worker`.
 
 ### 4.8 Máy trạng thái autopilot/worker
 
@@ -436,7 +435,7 @@ echo "[job-worker] starting jobs worker (autopilot state: $(read_state))"
 exec_as_user gbrain jobs work
 ```
 
-`job-worker/finish` (tránh vòng lặp nóng nếu `gbrain jobs work` thoát ngay liên tục; VERIFY giới hạn thời gian của finish):
+`job-worker/finish` (tránh vòng lặp nóng nếu `gbrain jobs work` thoát ngay liên tục):
 
 ```sh
 #!/command/with-contenv sh
@@ -463,7 +462,7 @@ fi
 exec_as_user gbrain serve $SERVE_ARGS
 ```
 
-`services.d/serve/finish` (`$1` là mã thoát, hoặc 256 nếu bị signal; `$2` là số signal):
+`services.d/serve/finish` (đoạn dưới chỉ là phác thảo; không giả định ý nghĩa/thứ tự `$1` và `$2` trước khi xác minh với s6-overlay đã ghim):
 
 ```sh
 #!/command/with-contenv sh
@@ -496,7 +495,7 @@ echo "$code" > /run/s6-linux-init-container-results/exitcode   # VERIFY đườn
 exec /run/s6/basedir/bin/halt
 ```
 
-VERIFY: `gbrain serve` thoát với mã nào khi nhận SIGTERM (0, 143 hay bị signal giết). Nếu là mã khác, điều kiện "dừng sạch" ở trên phải sửa theo (mục 8, test 14).
+**Chặn triển khai cho đến khi xác minh trong container với phiên bản s6-overlay đã ghim:** ghi nhận argv thực tế của `finish` (exit code/signal và thứ tự), cùng policy `run`/`finish` quyết định restart. Không giả định `$1`/`$2` theo ví dụ. Thiết kế phải bảo đảm clean exit restart `serve`, crash halt container, và worker được restart; `finish` có thể chỉ điều khiển delay/status. Ghi bằng chứng test trước khi chấp nhận các script finish.
 
 ### 4.10 `sync-loop/run`
 
@@ -511,7 +510,8 @@ cd /app
 SYNC_INTERVAL="${SYNC_INTERVAL:-900}"
 
 if [ "${REFRESH_ENABLED:-false}" = "true" ]; then
-  refresh_upstream
+  # Best-effort: a refresh failure must not skip this cycle's sync under set -e.
+  refresh_upstream || echo "[refresh] helper failed unexpectedly; continuing with sync"
 fi
 
 SYNC_OK=false
@@ -550,15 +550,18 @@ cd /app
 [ "${GBRAIN_MODE:-classic}" = "classic" ] || idle_forever
 
 if cd "$BRAIN_DIR" 2>/dev/null && [ -n "$(as_user git status --porcelain)" ]; then
-  as_user git add .
-  as_user git commit -m "auto: $(date '+%Y-%m-%d %H:%M:%S')" && echo "[auto-commit] changes committed"
+  if as_user git add .; then
+    as_user git commit -m "auto: $(date '+%Y-%m-%d %H:%M:%S')" && echo "[auto-commit] changes committed"
+  else
+    echo "[auto-commit] git add failed; will retry next cycle"
+  fi
 fi
 exec sleep 30
 ```
 
 ## 5. Điểm mở cần agent quyết định bằng bằng chứng
 
-1. **Autopilot daemon.** `--install` có thể sinh `start-autopilot-<hash>.sh`, nhưng topology này không chạy wrapper đó vì nó không truyền `--no-worker`. `autopilot-watchdog` khởi chạy trực tiếp `gbrain autopilot --no-worker --brain host` và giám sát qua `autopilot.pid` (mục 4.8). VERIFY: daemon do `watchdog/run` khởi chạy sống sót khi chính `watchdog` bị s6 restart.
+1. **Autopilot daemon.** `--install` có thể sinh `start-autopilot-<hash>.sh`, nhưng topology này không chạy wrapper đó vì nó không truyền `--no-worker`. `autopilot-watchdog` khởi chạy trực tiếp `gbrain autopilot --no-worker --brain host` và giám sát qua `autopilot.pid` (mục 4.8). VERIFY: daemon do `watchdog/run` khởi chạy sống sót khi chính `watchdog` bị s6 restart; thử cố ý làm `--install` thất bại để xác nhận state là `lost`, không có daemon launch, và worker vẫn chạy.
 2. **Non-root khởi động trực tiếp** (`user: "1000:1000"`): không hỗ trợ trong lần này. `00-identity` phải thoát với thông báo rõ nếu `id -u` khác 0. Đường non-root được hỗ trợ là `PUID`/`PGID`. s6-overlay v3 có cải thiện cho container không đặc quyền, nếu thử thì ghi kết quả.
 3. **Thời gian tắt.** `stop_grace_period: 60s` phải lớn hơn tổng thời gian s6 chờ. Đề xuất: `S6_SERVICES_GRACETIME=30000`, `S6_KILL_GRACETIME=20000`, `S6_KILL_FINISH_MAXTIME` mặc định (5000), tổng 55 s. VERIFY ý nghĩa và giá trị mặc định của ba biến này, và đo thời gian `docker compose stop` thật.
 4. **Mã thoát khi cont-init lỗi.** `S6_BEHAVIOUR_IF_STAGE2_FAILS=2` làm container dừng, nhưng chưa chắc mã thoát container là 2/77/78 như entrypoint. VERIFY và ghi lại.
@@ -577,7 +580,7 @@ exec sleep 30
 7. Vòng sync không bao giờ chết vì một chu kỳ lỗi; `embed` chỉ chạy khi có `VOYAGE_API_KEY` hoặc `OPENAI_API_KEY`; `EMBED_MAX_USD_PER_RUN` thành `--max-usd`.
 8. Script không được tự thay đổi cấu hình quản trị trong DB (ví dụ `git_durability`); chỉ cảnh báo. (Đặt `self_upgrade.*_launcher` là cấu hình file cục bộ của máy, không phải cấu hình quản trị trong DB.)
 9. Mọi lệnh `gbrain`/`git` ở bước init và service chạy bằng uid đích, không bằng root, khi `PUID` khác 0.
-10. **Đường dẫn lock đã ghi nhận phải tiếp tục dùng được.** Lock của source `default` được ghi nhận ở `/root/.gbrain/persistence/locks/435c5cf2-7613-43e0-972e-3516ab9e7e91.lock` và gbrain không có lệnh nào di chuyển nó ("Do not delete ownership or lock files"). Vì vậy: (a) giữ mount `./.config:/root/.gbrain` trong compose; (b) `00-identity` chạy `chmod o+x /root` khi `PUID` khác 0; (c) không đổi `GBRAIN_HOME`, không xóa hay di chuyển file trong `persistence/locks`, không đặt `GBRAIN_COORDINATION_HOME` để "chuyển" lock (vô tác dụng với lock đã ghi nhận). Nếu agent thấy đường dẫn lock khác trên môi trường thật (`gbrain sources writer status --json`, trường `coordination_lock.path`), phải dùng đường dẫn đó thay cho giá trị trên.
+10. **Đường dẫn lock đã ghi nhận phải tiếp tục dùng được.** Lock của source `default` được ghi nhận ở `/root/.gbrain/persistence/locks/435c5cf2-7613-43e0-972e-3516ab9e7e91.lock` và gbrain không có lệnh nào di chuyển nó ("Do not delete ownership or lock files"). Vì vậy hiện spec giữ mount `./.config:/root/.gbrain` và `chmod o+x /root` khi `PUID` khác 0; không đổi `GBRAIN_HOME`, không xóa/di chuyển lock, không đặt `GBRAIN_COORDINATION_HOME`. **Rủi ro bảo mật:** `o+x` cho phép mọi user trong container traverse `/root` và truy cập các file mount có quyền tương ứng nếu biết đường dẫn; `.config` có thể chứa secrets. Trước khi triển khai, phải kiểm tra group/ACL hoặc mount/path hẹp hơn và chứng minh vẫn giữ lock path. Đây là gate chưa được giải quyết: không bật `chmod o+x /root` trong image cuối cùng cho đến khi phương án thay thế được xác minh hoặc chủ vận hành chấp thuận rõ exposure này. Nếu agent thấy đường dẫn lock khác trên môi trường thật (`gbrain sources writer status --json`, trường `coordination_lock.path`), phải dùng đường dẫn đó thay cho giá trị trên.
 11. Shell `docker exec` không có biến của s6 và chạy bằng root. Không đưa cấu hình cần cho `exec` vào `with-contenv` hay `container_environment`.
 12. **Không dùng `set -u`** cho code port từ entrypoint. Entrypoint chỉ dùng `set -e` và đọc nhiều biến không có giá trị mặc định (`$ANTHROPIC_BASE_URL`, `$VOYAGE_API_KEY`, `$BRAIN_REMOTE`, `$DATABASE_URL`, ...); đã kiểm tra: dưới `set -u` `[ -n "$VOYAGE_API_KEY" ]` làm shell dừng với `parameter not set`. Code viết mới dùng `${VAR:-}`.
 13. **Biến đã chuẩn hóa phải sang được mọi tiến trình.** `ANTHROPIC_BASE_URL` và `OPENAI_BASE_URL` đã thêm `/v1` (gbrain #1250: host trần bị HTTP 404) phải được `export_env` ở `15-env`; file mirror `~/.gbrain/env` ở `50-autopilot-install` phải dùng giá trị đã chuẩn hóa.
@@ -610,7 +613,7 @@ RUN set -eu; \
     && rm -f /tmp/s6-*
 ```
 
-  (VERIFY: tên file `.sha256` có trong release; kiểm tra bản chạy được `sha256sum -c` với tên file đúng. `wget` có trong image `oven/bun` hay phải cài thêm. Nếu không, tải trong một stage riêng rồi `COPY --from`.)
+  Đây là build gate: xác minh release cung cấp cả hai checksum, định dạng hợp lệ, và tên archive trong checksum khớp chính xác file tải vào `/tmp`. Nếu tên khác, chuẩn hóa tường minh trước `sha256sum -c`; build phải fail nếu checksum thiếu, sai định dạng hoặc không khớp. Tránh remote `ADD`: tải archive/checksum tường minh trong build stage rồi kiểm tra trước khi giải nén. Xác minh `wget` có trong base image hoặc cài đặt nó.
 - `COPY rootfs/ /`, rồi strip CRLF **và** đặt quyền cho mọi script mới (shebang có `\r` làm container không khởi động được; Dockerfile hiện chỉ strip `entrypoint.sh`):
 
 ```dockerfile
@@ -629,7 +632,7 @@ RUN find /etc/cont-init.d /etc/services.d /etc/gbrain -type f -exec sed -i 's/\r
 - **Bỏ `init: true`** (s6 phải là PID 1; nếu giữ, tini chiếm PID 1 và s6 từ chối chạy).
 - Dùng tag image riêng (ví dụ `skywirex/gbrain:s6`) thay vì ghi đè `latest`, để rollback bằng cách đổi tag.
 - Giữ nguyên `stop_grace_period: 60s`, mọi `environment` (gồm `PUID`/`PGID` mặc định 1000, `GBRAIN_HOME`, `GIT_CONFIG_*`, `GBRAIN_MODE: managed`), mọi mount.
-- **Giữ nguyên hai mount trỏ cùng thư mục host:** `./.config:/home/gbrain/.gbrain` và `./.config:/root/.gbrain` (lý do: bất biến 10). Giữ `./state:/data`, `./brain:/data/brain`, `${HOME}/.ssh:/home/gbrain/.ssh:ro`.
+- **Giữ nguyên hai mount trỏ cùng thư mục host:** `./.config:/home/gbrain/.gbrain` và `./.config:/root/.gbrain` (lý do: bất biến 10; đánh giá rủi ro traverse `/root` tại bất biến 10). Giữ `./state:/data`, `./brain:/data/brain`, `${HOME}/.ssh:/home/gbrain/.ssh:ro`. Xác nhận `HOME=/home/gbrain` được export cho cả `PUID=0` và non-root trước khi dựa vào `$HOME/.ssh`; nếu không, sửa thứ tự tìm key hoặc mount. Cập nhật README/comment Compose về SSH mount, quyền `/root`, `HOME` và entrypoint.
 - Sửa các comment không còn đúng: đoạn nói về `user: "1000:1000"`, và đoạn nói entrypoint ghi `ssh_config` mà image `Include`.
 - Rollback nhanh: trỏ `image:` về tag cũ, hoặc dùng image mới với `entrypoint: ["/entrypoint.legacy.sh"]` và `init: true` trở lại; các mount không đổi.
 
@@ -637,12 +640,12 @@ RUN find /etc/cont-init.d /etc/services.d /etc/gbrain -type f -exec sed -i 's/\r
 
 Người thực hiện chạy được Docker thì thực hiện tất cả; nếu không, ghi rõ mục nào **chưa test**.
 
-1. `docker build` thành công; `shellcheck -s sh` sạch (hoặc ghi lại cảnh báo còn lại) cho mọi script.
+1. `docker build` thành công; checksum archive được xác minh trong build bằng `sha256sum -c` sau khi xác nhận định dạng/tên file của release, không dùng remote `ADD`; `shellcheck -s sh` sạch (hoặc ghi lại cảnh báo còn lại) cho mọi script.
 2. **Root (`PUID=0` đặt rõ ràng; compose mặc định là 1000):** `docker compose up -d`; `docker top gbrain` cho thấy `serve`, `sync`, worker chạy uid 0 (**không** dùng `docker exec gbrain id`, lệnh này luôn trả về root); `GET /health` trên cổng 7333 trả OK; sync-loop in được ít nhất một chu kỳ trong log.
 3. **Non-root (`PUID=1000 PGID=1000`, mặc định của compose):** `docker top gbrain` cho thấy `serve`, `sync`, worker chạy uid 1000; `./.config/persistence/locks/*` thuộc 1000; không có `EACCES`. Test lại với file lock thuộc root được tạo sẵn: sau khi start phải được sửa owner. Test thêm `PUID=1234` (uid chưa có entry passwd): `getent passwd 1234` có kết quả sau khi start.
-4. **SSH:** `docker exec gbrain ssh -G github.com` (root) hiện `identityfile` và `userknownhostsfile` trỏ vào `/home/gbrain/.ssh-runtime/` và **không** có `Bad owner or permissions`; `ls -l /etc/ssh/ssh_config.d/50-gbrain.conf` thuộc root, 0644; `docker exec -u <PUID>:<PGID> gbrain gbrain sources refresh default` không hỏi fingerprint. Test thêm: không mount key thì file cấu hình bị xóa và `ssh -G` không lỗi.
-5. **Autopilot:** `gbrain autopilot --install` chỉ chuẩn bị config/env; watchdog chạy daemon trực tiếp với `--no-worker --brain host`. Lỗi autopilot không làm container thoát và `job-worker` vẫn chạy.
-6. **Giám sát:** `docker exec gbrain pkill -f "gbrain sync"` rồi chờ: vòng sync tiếp tục ở chu kỳ sau. `docker exec gbrain pkill -9 -f "gbrain serve"` (crash): container thoát và `restart: unless-stopped` khởi động lại.
+4. **SSH:** xác nhận `HOME=/home/gbrain` và key mount `/home/gbrain/.ssh` được tìm thấy với cả `PUID=0` và non-root. `docker exec gbrain ssh -G github.com` (root) hiện `identityfile` và `userknownhostsfile` trỏ vào `/home/gbrain/.ssh-runtime/` và **không** có `Bad owner or permissions`; `ls -l /etc/ssh/ssh_config.d/50-gbrain.conf` thuộc root, 0644; `docker exec -u <PUID>:<PGID> gbrain gbrain sources refresh default` không hỏi fingerprint. Test thêm: không mount key thì file cấu hình bị xóa và `ssh -G` không lỗi.
+5. **Autopilot:** `gbrain autopilot --install` chỉ chuẩn bị config/env; watchdog chạy daemon trực tiếp với `--no-worker --brain host`. Ép install thất bại và xác nhận state `lost`, watchdog không launch daemon, container không thoát, và `job-worker` vẫn chạy.
+6. **Giám sát:** lấy đúng PID của lệnh sync thuộc service từ process tree/container rồi gửi signal chỉ tới PID đó; không dùng `pkill -f`. Xác nhận log cho thấy chu kỳ tiếp theo hoàn tất. Gửi SIGKILL đúng PID `serve`, xác nhận container thoát và `restart: unless-stopped` khởi động lại.
 7. **Tắt nhẹ:** `docker compose stop` hoàn tất trong `stop_grace_period`, không bị SIGKILL; ghi lại thời gian thật.
 8. **Rollback** theo mục 7 chạy được.
 9. **Lock đã ghi nhận:** với `PUID=1000`, `docker exec -u 1000:1000 <ctr> gbrain sources writer status --json` cho `coordination_lock.path` dưới `/root/.gbrain/persistence/locks/` và **không có trường `error`**; `docker exec -u 1000:1000 <ctr> namei -l <path>` đi hết đường dẫn; log không có `writer_lock_unavailable`/`EACCES` sau 5 phút. Test thêm: đặt sẵn file lock thuộc root trong `./.config/persistence/locks/`, sau khi start phải thuộc 1000 và serve mở được. Test với `chmod 700 /root` thủ công rồi restart: `00-identity` phải chạy lại `chmod o+x /root`.
@@ -650,7 +653,7 @@ Người thực hiện chạy được Docker thì thực hiện tất cả; n�
 11. **Biến không đặt:** chạy với `VOYAGE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `BRAIN_REMOTE` đều không đặt: khởi động không dừng vì `parameter not set`; `EMBED_MAX_USD_PER_RUN=""` (rỗng) thì không có `--max-usd` và không đặt preapproval; không đặt biến thì mặc định 1.
 12. **Chuẩn hóa endpoint:** đặt `OPENAI_BASE_URL=https://example.com` (không có `/v1`): `cat /proc/<pid>/environ` của `serve`, của worker và của tiến trình sync đều thấy `.../v1`; file `~/.gbrain/env` cũng vậy.
 13. **Upgrade:** `docker exec gbrain gbrain upgrade --restart-only --dry-run --json` không có bước `refused` cho serve, worker và autopilot (nếu có, ghi lại bước nào và đã làm gì); `docker exec gbrain ps` chạy được (có `procps`).
-14. **serve/finish:** (a) `kill -TERM` tiến trình `gbrain serve`: container **không** thoát, s6 khởi động lại serve, tiến trình `docker exec` đang chạy vẫn sống; ghi lại mã thoát thật của serve. (b) 5 lần dừng sạch trong 60 s: container thoát. (c) `pkill -9`: container thoát với mã 137.
+14. **serve/finish:** trước hết xác minh contract finish/restart của s6-overlay đã ghim, ghi lại argv finish và policy restart thực tế. Sau đó kiểm tra (a) SIGTERM đúng PID serve: clean exit được restart, container không thoát; (b) crash lặp theo ngưỡng thiết kế: container halt; (c) SIGKILL đúng PID serve: container thoát với mã quan sát được. Không chấp nhận dựa trên giả định `$1`/`$2`.
 15. **Worker và watchdog:** `kill` tiến trình `gbrain jobs work`: s6 khởi động lại trong vài giây. `kill -9` daemon autopilot: worker vẫn chạy ngay lập tức và watchdog relaunch daemon với `--no-worker` sau tối đa khoảng 3 phút (interval 60 s), log có `[watchdog] autopilot is not running; restart 1/5`. Xác nhận process tree chỉ có một `gbrain jobs work`.
 16. **CRLF:** build với một script rootfs có `\r\n` (giả lập): container vẫn khởi động.
 17. **Mã thoát cont-init:** cho `./.config` không ghi được: log có hướng dẫn của `require_writable` và container thoát; ghi lại mã thoát thật (mục 5, điểm 4).
