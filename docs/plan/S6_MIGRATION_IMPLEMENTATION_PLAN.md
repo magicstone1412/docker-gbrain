@@ -34,8 +34,8 @@ The implementation must preserve these invariants.
 
 1. When `GBRAIN_HOME` is set, `HOME` must equal it for every application process.
 2. Root plus `PUID`/`PGID` must recursively repair mismatched ownership inside `.gbrain` and `BRAIN_DIR`, including old nested lock files.
-3. `PUID != 0` must preserve traversal to the compatibility lock mount by applying `chmod o+x /root` during root initialization.
-4. The Compose mounts at `/home/gbrain/.gbrain` and `/root/.gbrain` must continue to target the same host `.config` directory.
+3. The recorded coordination lock path must remain usable for `PUID != 0`, subject to the security decision gate in the migration spec: either verify and implement a narrower lock path/mount or equivalent group/ACL access, or obtain explicit operator approval for the legacy `.config` mount at `/root/.gbrain` and `chmod o+x /root`. Until one option is documented and verified/approved, do not apply `chmod o+x /root` and do not mark migration acceptance complete.
+4. Retain the `/root/.gbrain` compatibility mount and apply `chmod o+x /root` only when the legacy option is explicitly approved. If the verified narrower-access option is selected, update the mount/path accordingly and do not open `/root` beyond that option’s requirements.
 5. All gbrain and Git commands run as the target uid/gid whenever `PUID != 0`.
 6. SSH private keys must be copied into `/home/gbrain/.ssh-runtime` with private permissions. The system SSH Include file must be root-owned and mode `0644` so normal startup processes and root `docker exec` shells can use it.
 7. The database readiness check stays hard-coded to `gbrain-postgres:5432`.
@@ -148,7 +148,7 @@ Implement `00-identity` as the only init step that requires root privileges.
 3. Set and export `HOME` from `GBRAIN_HOME` when configured.
 4. Create the target home, gbrain config directory, brain directory, and `/run/gbrain` as needed.
 5. When running root with non-root `PUID`:
-   - run `chmod o+x /root`;
+   - apply the spec’s lock-access decision gate before changing `/root` or choosing the lock mount: use a verified narrower lock path/mount or equivalent group/ACL access, or require recorded operator approval for the legacy `.config` mount and `chmod o+x /root`; if neither is established, do not enable the permission change and treat migration acceptance as blocked;
    - remove the old SSH runtime directory before recreating it later;
    - recursively repair ownership under the gbrain config and brain directories;
    - shallowly repair the target home and parent directory of `BRAIN_DIR`.
@@ -300,7 +300,7 @@ The final Dockerfile must build for both CI target architectures without downloa
 1. Remove `init: true` because s6 must be PID 1.
 2. Retain `stop_grace_period: 60s` and verify it exceeds s6 shutdown behavior plus server drain time.
 3. Retain all current environment variables, mounts, dependencies, networks, ports, and logging configuration.
-4. Retain both `.config` mounts, including `/root/.gbrain` compatibility mount.
+4. Select the lock-access option required by the migration spec: retain the `/root/.gbrain` compatibility mount only with explicit operator approval for the legacy exposure, or replace it with the verified narrower lock path/mount or equivalent group/ACL arrangement. Do not enable `chmod o+x /root` without that explicit approval.
 5. Do not change the default published image strategy unless separately requested.
 
 Document rollback as an explicit temporary override:
@@ -321,7 +321,7 @@ Update user-facing documentation after the runtime behavior is proven:
 - Keep runtime variables and default values unchanged.
 - Preserve the warning that Compose uses a published image and local Dockerfile changes need a deliberate local-image test path.
 - Document the legacy rollback override.
-- Explain why both `.config` mounts and `/root` traversal remain intentional compatibility behavior.
+- Document the selected lock-access option and its evidence or approval. Describe the legacy `.config` mount and `/root` traversal as conditional on explicit operator approval; document the verified narrower alternative when selected.
 
 Update `AGENTS.md` to state that `/init` is the image entrypoint and describe the service ownership rules. Update the migration spec with resolved `VERIFY` evidence and remove claims that remain untested.
 

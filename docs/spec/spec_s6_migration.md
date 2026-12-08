@@ -29,9 +29,9 @@ changes:
       - bất biến 3 sửa lại: file ssh được Include phải thuộc root (ssh từ chối owner khác root/người gọi); 00-identity ghi /etc/ssh/ssh_config.d/50-gbrain.conf bằng root
   - version: 0.2.0
     items:
-      - [historical, superseded by 0.3.1] bất biến 10 (lock ghi nhận ở /root/.gbrain: chmod o+x /root, giữ mount /root/.gbrain)
+      - Historical; superseded by 0.3.1: bất biến 10 (lock ghi nhận ở /root/.gbrain: chmod o+x /root, giữ mount /root/.gbrain)
       - bất biến 11 (docker exec không đi qua s6)
-      - [historical, superseded by 0.3.1] 00-identity thêm bước chmod o+x /root
+      - Historical; superseded by 0.3.1: 00-identity thêm bước chmod o+x /root
       - nghiệm thu mục 9 (lock đã ghi nhận); compose giữ hai mount cùng ./.config
   - version: 0.1.0
     items:
