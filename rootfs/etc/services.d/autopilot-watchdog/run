@@ -35,6 +35,7 @@ while :; do
     i=0; while [ "$i" -lt 6 ] && ! autopilot_alive; do sleep 5; i=$((i + 1)); done
     if autopilot_alive; then
       uptime=0
+      write_state running
       echo "[watchdog] autopilot launch attempt $attempts/$max confirmed live"; fails=0
     else
       echo "[watchdog] autopilot launch attempt $attempts/$max failed to become live"; fails=1

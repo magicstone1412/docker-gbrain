@@ -28,8 +28,8 @@ Review fixes verified after the initial runtime pass:
 Follow-up fixes pending validation:
 
 - Autopilot env snapshots now use a same-directory temporary file created as the configured service user, so non-root installs can atomically replace `~/.gbrain/env`.
-- Autopilot PID/log files are created and owned by the configured service user before the root-owned watchdog launches the daemon.
-- The watchdog retries an initial failed launch, counts short-lived successful launches against its retry limit, and resets that budget only after five minutes continuously alive.
+- Autopilot PID/log creation, redirection, and PID writes run as the configured service user. Before each launch, the root-owned watchdog only unlinks the two state paths, so it cannot follow a service-user-provided symlink with `chown` or `chmod`.
+- The watchdog retries an initial failed launch, counts short-lived successful launches against its retry limit, resets that budget only after five minutes continuously alive, and records `running` after a confirmed later relaunch.
 - Paid embedding caps must be a positive decimal (or explicitly empty); unsupported Docker builders fall back to `dpkg --print-architecture` when `TARGETARCH` is unavailable.
 
 A disposable full container attempt also successfully reached all supervised services in classic mode; however the fixture database configuration did not support GBrain DB access after startup and therefore does not count as a full healthy database acceptance test. Managed mode rejected the fresh fixture’s source path before services started.
