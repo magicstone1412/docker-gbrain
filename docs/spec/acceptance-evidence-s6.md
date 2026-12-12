@@ -28,7 +28,7 @@ Review fixes verified after the initial runtime pass:
 Follow-up fixes pending validation:
 
 - Autopilot env snapshots now use a same-directory temporary file created as the configured service user, so non-root installs can atomically replace `~/.gbrain/env`.
-- Autopilot PID/log creation, redirection, and PID writes run as the configured service user. Before each launch, the root-owned watchdog only unlinks the two state paths, so it cannot follow a service-user-provided symlink with `chown` or `chmod`.
+- Autopilot PID/log creation, redirection, and PID writes run as the configured service user. Before each launch, the root-owned watchdog only unlinks the PID path; the log is retained and appended across retries. It cannot follow a service-user-provided symlink with `chown` or `chmod`.
 - The watchdog retries an initial failed launch, counts short-lived successful launches against its retry limit, resets that budget only after five minutes continuously alive, and records `running` after a confirmed later relaunch.
 - Paid embedding caps must be a positive decimal (or explicitly empty); unsupported Docker builders fall back to `dpkg --print-architecture` when `TARGETARCH` is unavailable.
 

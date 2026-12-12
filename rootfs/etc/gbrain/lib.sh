@@ -63,7 +63,7 @@ clear_dead_autopilot_lock() {
 }
 
 launch_autopilot() {
-  rm -f "$GBRAIN_DIR/autopilot.log" "$GBRAIN_DIR/autopilot.pid"
+  rm -f "$GBRAIN_DIR/autopilot.pid"
   as_user sh -c '
     umask 077
     touch "$1" "$2"
