@@ -190,7 +190,7 @@ Example with a private SSH remote:
 -v "$HOME/.ssh:/home/gbrain/.ssh:ro"
 ```
 
-The s6 initialization stages keys into `/home/gbrain/.ssh-runtime`. Since the source mount is read-only, known hosts are written to `/tmp/known_hosts`. `GIT_SSH_COMMAND` must use this writable path. If no SSH keys are mounted, the repository still works local-only.
+The s6 initialization stages keys and writable known hosts in `/home/gbrain/.ssh-runtime`. `GIT_SSH_COMMAND` uses that runtime path, not the read-only source mount. If no SSH keys are mounted, the repository still works local-only.
 
 ## 10. Running with Docker Compose
 
@@ -239,7 +239,7 @@ s6-overlay runs ordered initialization, then supervises these long-running proce
 gbrain serve --http --port 7333 --bind 0.0.0.0
 ```
 
-If `GBRAIN_PUBLIC_URL` is set, the server service appends `--public-url` so the OAuth issuer matches the URL clients actually use. An unexpected server crash halts the container so its restart policy can recover it.
+If `GBRAIN_PUBLIC_URL` is set, the server service appends `--public-url` so the OAuth issuer matches the URL clients actually use. An unexpected server crash halts the container; Compose uses `restart: unless-stopped` because s6's halt exit status may be zero and is unsuitable for `on-failure`.
 
 ## 12. Security and operations
 

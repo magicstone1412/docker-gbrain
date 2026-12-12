@@ -43,7 +43,8 @@ ARG TARGETARCH
 
 RUN apt-get update && apt-get install -y git openssh-client netcat-openbsd postgresql-client jq util-linux procps xz-utils wget && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
-    case "${TARGETARCH}" in amd64) s6_arch=x86_64; s6_sha=8bcbc2cada58426f976b159dcc4e06cbb1454d5f39252b3bb0c778ccf71c9435 ;; arm64) s6_arch=aarch64; s6_sha=c8fd6b1f0380d399422fc986a1e6799f6a287e2cfa24813ad0b6a4fb4fa755cc ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in amd64) s6_arch=x86_64; s6_sha=8bcbc2cada58426f976b159dcc4e06cbb1454d5f39252b3bb0c778ccf71c9435 ;; arm64) s6_arch=aarch64; s6_sha=c8fd6b1f0380d399422fc986a1e6799f6a287e2cfa24813ad0b6a4fb4fa755cc ;; *) echo "unsupported architecture: $arch" >&2; exit 1 ;; esac; \
     noarch_sha=42e038a9a00fc0fef70bf0bc42f625a9c14f8ecdfe77d4ad93281edf717e10c5; \
     base="https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}"; \
     wget -qO /tmp/s6-overlay-noarch.tar.xz "$base/s6-overlay-noarch.tar.xz"; \

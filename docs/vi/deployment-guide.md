@@ -190,7 +190,7 @@ Ví dụ dùng private SSH remote:
 -v "$HOME/.ssh:/home/gbrain/.ssh:ro"
 ```
 
-Các bước khởi tạo của s6 copy key vào `/home/gbrain/.ssh-runtime`. Vì mount nguồn là read-only, known hosts được ghi vào `/tmp/known_hosts`. `GIT_SSH_COMMAND` phải dùng đường dẫn writable này. Nếu không mount SSH keys, repository vẫn hoạt động local-only.
+Các bước khởi tạo của s6 copy key và tạo known hosts writable trong `/home/gbrain/.ssh-runtime`. `GIT_SSH_COMMAND` dùng đường dẫn runtime này, không dùng source mount read-only. Nếu không mount SSH keys, repository vẫn hoạt động local-only.
 
 ## 10. Chạy bằng Docker Compose
 
@@ -239,7 +239,7 @@ s6-overlay chạy các bước khởi tạo theo thứ tự, sau đó giám sát
 gbrain serve --http --port 7333 --bind 0.0.0.0
 ```
 
-Nếu đặt `GBRAIN_PUBLIC_URL`, service server thêm `--public-url` để OAuth issuer khớp với URL mà client thực sự sử dụng. Crash bất ngờ của server sẽ halt container để restart policy khôi phục.
+Nếu đặt `GBRAIN_PUBLIC_URL`, service server thêm `--public-url` để OAuth issuer khớp với URL mà client thực sự sử dụng. Crash bất ngờ của server sẽ halt container; Compose dùng `restart: unless-stopped` vì mã thoát halt của s6 có thể là 0 nên không phù hợp với `on-failure`.
 
 ## 12. Bảo mật và vận hành
 

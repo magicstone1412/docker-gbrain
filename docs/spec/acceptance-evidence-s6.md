@@ -25,6 +25,13 @@ Review fixes verified after the initial runtime pass:
 - Watchdog relaunch now confirms daemon liveness before counting a restart as successful; failed launches remain bounded by the retry limit.
 - The image rebuilt successfully after the fixes.
 
+Follow-up fixes pending validation:
+
+- Autopilot env snapshots now use a same-directory temporary file created as the configured service user, so non-root installs can atomically replace `~/.gbrain/env`.
+- Autopilot PID/log files are created and owned by the configured service user before the root-owned watchdog launches the daemon.
+- The watchdog retries an initial failed launch, counts short-lived successful launches against its retry limit, and resets that budget only after five minutes continuously alive.
+- Paid embedding caps must be a positive decimal (or explicitly empty); unsupported Docker builders fall back to `dpkg --print-architecture` when `TARGETARCH` is unavailable.
+
 A disposable full container attempt also successfully reached all supervised services in classic mode; however the fixture database configuration did not support GBrain DB access after startup and therefore does not count as a full healthy database acceptance test. Managed mode rejected the fresh fixture’s source path before services started.
 
 Still open: healthy database-backed startup and full Compose stack, root-mode end-to-end, real SSH remote/fingerprint behavior, enabled-autopilot watchdog relaunch, independent worker restart, upgrade dry-run, CRLF injection, unwritable-config failure, and managed-refresh identity against a real registered source. Do not label the migration production-ready until these are run.

@@ -63,12 +63,16 @@ clear_dead_autopilot_lock() {
 }
 
 launch_autopilot() {
+  touch "$GBRAIN_DIR/autopilot.log" "$GBRAIN_DIR/autopilot.pid"
+  if [ "${PUID:-0}" != 0 ]; then chown "$PUID:$PGID" "$GBRAIN_DIR/autopilot.log" "$GBRAIN_DIR/autopilot.pid"; fi
+  chmod 600 "$GBRAIN_DIR/autopilot.pid"
   if [ "${PUID:-0}" = 0 ]; then
     nohup gbrain autopilot --no-worker --brain host >> "$GBRAIN_DIR/autopilot.log" 2>&1 &
   else
     nohup s6-applyuidgid -u "$PUID" -g "$PGID" -G '' gbrain autopilot --no-worker --brain host >> "$GBRAIN_DIR/autopilot.log" 2>&1 &
   fi
   printf '%s\n' "$!" > "$GBRAIN_DIR/autopilot.pid"
+  [ "${PUID:-0}" = 0 ] || chown "$PUID:$PGID" "$GBRAIN_DIR/autopilot.pid"
 }
 
 refresh_upstream() {

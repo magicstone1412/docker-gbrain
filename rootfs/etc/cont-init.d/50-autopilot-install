@@ -8,6 +8,6 @@ rm -f "$GBRAIN_DIR/autopilot.lock" "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || ec
 if [ -s "$GBRAIN_DIR/autopilot.log" ]; then cp "$GBRAIN_DIR/autopilot.log" "$GBRAIN_DIR/autopilot.log.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true; ls -1t "$GBRAIN_DIR"/autopilot.log.2* 2>/dev/null | tail -n +6 | while read -r old; do rm -f "$old"; done; fi
 if as_user gbrain autopilot --install --yes --no-inject --brain host; then
   envfile="$GBRAIN_DIR/env"; as_user touch "$envfile"; as_user chmod 600 "$envfile"
-  for var in VOYAGE_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_BASE_URL OPENAI_BASE_URL; do val=$(printenv "$var" 2>/dev/null || true); [ -n "$val" ] || continue; tmp=$(mktemp); as_user sh -c "grep -v '^$var=' '$envfile' > '$tmp' || true"; printf "%s='%s'\n" "$var" "$(printf %s "$val" | sed "s/'/'\\\\''/g")" >> "$tmp"; as_user mv "$tmp" "$envfile"; done
+  for var in VOYAGE_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_BASE_URL OPENAI_BASE_URL; do val=$(printenv "$var" 2>/dev/null || true); [ -n "$val" ] || continue; tmp=$(as_user mktemp "$GBRAIN_DIR/env.XXXXXX"); as_user sh -c 'grep -v "^$1=" "$2" > "$3" || true' sh "$var" "$envfile" "$tmp"; printf "%s='%s'\n" "$var" "$(printf %s "$val" | sed "s/'/'\\\\''/g")" >> "$tmp"; as_user mv "$tmp" "$envfile"; done
   write_state ready
 else echo '  [warn] autopilot install failed; worker continues'; write_state lost; fi

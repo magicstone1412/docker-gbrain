@@ -16,5 +16,9 @@ fi
 CONFIG_FILE="$GBRAIN_DIR/config.json"
 if [ "$EMBEDDING_FLAG" != '--no-embedding' ]; then existing=$(cat "$CONFIG_FILE" 2>/dev/null || echo '{}'); printf %s "$existing" | jq --arg model "$EMBED_MODEL" --argjson dims "$EMBED_DIMS" 'del(.embedding_disabled) | .embedding_model = $model | .embedding_dimensions = $dims' > "$CONFIG_FILE.tmp" && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"; [ "$PUID" = 0 ] || chown "$PUID:$PGID" "$CONFIG_FILE"; fi
 if env_is_set EMBED_MAX_USD_PER_RUN; then EMBED_MAX_USD_PER_RUN=$(cat "$S6_ENV/EMBED_MAX_USD_PER_RUN"); else EMBED_MAX_USD_PER_RUN=1; fi
-if [ -n "$EMBED_MAX_USD_PER_RUN" ]; then as_user gbrain config set consent.preapprove.paid.max_usd_per_run "$EMBED_MAX_USD_PER_RUN" || echo '  [warn] could not set paid-run preapproval'; export_env EMBED_CAP_ARGS "--max-usd $EMBED_MAX_USD_PER_RUN"; else export_env EMBED_CAP_ARGS ''; fi
+if [ -n "$EMBED_MAX_USD_PER_RUN" ]; then
+  case "$EMBED_MAX_USD_PER_RUN" in *[!0-9.]*|.*|*.*.*) echo "Invalid EMBED_MAX_USD_PER_RUN: expected a positive decimal or empty to disable the cap" >&2; exit 2 ;; esac
+  awk "BEGIN { exit !($EMBED_MAX_USD_PER_RUN > 0) }" || { echo "Invalid EMBED_MAX_USD_PER_RUN: expected a positive decimal or empty to disable the cap" >&2; exit 2; }
+  as_user gbrain config set consent.preapprove.paid.max_usd_per_run "$EMBED_MAX_USD_PER_RUN" || echo '  [warn] could not set paid-run preapproval'; export_env EMBED_CAP_ARGS "--max-usd $EMBED_MAX_USD_PER_RUN"
+else export_env EMBED_CAP_ARGS ''; fi
 for key in worker_launcher serve_launcher autopilot_launcher; do as_user gbrain config set "self_upgrade.$key" external || echo "  [warn] could not set self_upgrade.$key"; done

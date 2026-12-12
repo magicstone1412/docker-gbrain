@@ -110,7 +110,7 @@ For a private SSH remote, mount host keys read-only and set `BRAIN_REMOTE`:
 -v "$HOME/.ssh:/home/gbrain/.ssh:ro"
 ```
 
-The s6 initialization stages mounted keys into `/home/gbrain/.ssh-runtime` and writes known hosts to `/tmp/known_hosts` because the key mount is read-only. It configures `origin` and branch tracking when keys are present. Without keys, the repository remains local-only. Linux host key permissions work most reliably; Docker Desktop may expose permissions that SSH rejects.
+The s6 initialization stages mounted keys and writable known hosts into `/home/gbrain/.ssh-runtime` because the source key mount is read-only. It configures `origin` and branch tracking when keys are present. Without keys, the repository remains local-only. Linux host key permissions work most reliably; Docker Desktop may expose permissions that SSH rejects.
 
 ## Docker Compose
 
@@ -145,7 +145,7 @@ s6-overlay runs the following initialization and supervised services:
 2. Detects an existing database by checking for the `pages` table, then runs `gbrain init` or migrations and reapplies embedding and paid-run settings.
 3. Initializes `/data/brain` as Git and points the default database source to it.
 4. Supervises the classic auto-commit watcher when applicable, the sync/embed loop, one independent `gbrain jobs work` worker, and the optional dispatch-only autopilot watchdog.
-5. Supervises `gbrain serve --http --port 7333 --bind 0.0.0.0`; an unexpected serve crash halts the container so the container restart policy can act.
+5. Supervises `gbrain serve --http --port 7333 --bind 0.0.0.0`; an unexpected serve crash halts the container. Compose uses `restart: unless-stopped`; do not rely on `on-failure` because the s6 halt exit status may be zero.
 
 Initialization commands that are safe to repeat are intentionally tolerant of non-zero exits so an existing installation can restart.
 
