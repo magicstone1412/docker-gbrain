@@ -25,7 +25,7 @@ Do not change:
 - gbrain application behavior or upstream source.
 - Database administration, including `git_durability`.
 - Secret values, Compose database credentials, public port exposure, or volume locations.
-- The existing compatibility lock path under `/root/.gbrain`.
+- The existing compatibility lock path under `/root/.gbrain`, unless option (a) is selected.
 - The embedding-provider precedence: Voyage, then OpenAI, then no embedding.
 
 ## Compatibility Contract
@@ -428,8 +428,8 @@ Before startup, create a root-owned nested lock file under `fixtures/s6-test/con
 - nested lock ownership changes to 1000:1000;
 - no `EACCES` appears;
 - `gbrain sources writer status --json` reports a usable lock path;
-- `namei -l` can traverse its `/root/.gbrain/...` path as uid 1000;
-- after manually setting `/root` to `0700` and restarting, `00-identity` restores traversability.
+- for the selected lock-access option, `namei -l` can traverse the recorded lock path as uid 1000;
+- if the legacy `/root/.gbrain` option (b) is selected, after manually setting `/root` to `0700` and restarting, `00-identity` restores traversability; if option (a) is selected, verify the narrower mount/path or group/ACL arrangement instead, without reopening `/root`.
 
 ### SSH
 
@@ -505,10 +505,11 @@ The implementation is complete only when it includes:
 
 ## Risks and Decision Gates
 
-The highest-risk integration points are s6 container-halt semantics, conditional service disabling, target-uid execution, and old lock compatibility under `/root/.gbrain`.
+The highest-risk integration points are s6 container-halt semantics, conditional service disabling, target-uid execution, and old lock compatibility under the selected lock-access option.
 
 Do not merge or publish the image until:
 
+- the lock-access option is recorded, with option (a) verified or option (b) explicitly approved, and the implementation and acceptance checks match it;
 - the selected s6 version and checksums have been verified for both CI architectures;
 - `serve` exit behavior and auxiliary-service behavior are proven in Docker;
 - both root and `PUID=1000` startup paths pass against disposable persistent mounts;

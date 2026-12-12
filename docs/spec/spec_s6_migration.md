@@ -29,9 +29,9 @@ changes:
       - bất biến 3 sửa lại: file ssh được Include phải thuộc root (ssh từ chối owner khác root/người gọi); 00-identity ghi /etc/ssh/ssh_config.d/50-gbrain.conf bằng root
   - version: 0.2.0
     items:
-      - Historical; superseded by 0.3.1: bất biến 10 (lock ghi nhận ở /root/.gbrain: chmod o+x /root, giữ mount /root/.gbrain)
+      - Historical (superseded by 0.3.1): bất biến 10 (lock ghi nhận ở /root/.gbrain: chmod o+x /root, giữ mount /root/.gbrain)
       - bất biến 11 (docker exec không đi qua s6)
-      - Historical; superseded by 0.3.1: 00-identity thêm bước chmod o+x /root
+      - Historical (superseded by 0.3.1): 00-identity thêm bước chmod o+x /root
       - nghiệm thu mục 9 (lock đã ghi nhận); compose giữ hai mount cùng ./.config
   - version: 0.1.0
     items:
@@ -210,7 +210,7 @@ launch_autopilot() {
 5) Chỉ khi deployment đã chọn phương án lock legacy và có phê duyệt bảo mật được ghi nhận (xem bất biến 10): `chmod o+x /root` khi PUID != 0. Nếu chưa có phê duyệt, không chạy lệnh này và migration chưa đạt gate triển khai; không được giả vờ đạt nghiệm thu lock bằng cách bỏ qua quyết định exposure.
 6) rm -rf "${SSH_RUNTIME_DIR:-/home/gbrain/.ssh-runtime}"     # tránh thư mục cũ thuộc uid khác
 7) khi PUID != 0: fix_owner (find-based, recursive) cho .gbrain và BRAIN_DIR; shallow cho HOME và cha của BRAIN_DIR
-   Lưu ý: /home/gbrain/.gbrain và /root/.gbrain là CÙNG thư mục host, nên chown một lần là đủ cho cả hai
+   Lưu ý: khi legacy mount còn được giữ, /home/gbrain/.gbrain và /root/.gbrain là CÙNG thư mục host, nên chown một lần là đủ cho cả hai
 8) khi PUID != 0 và chưa có entry passwd cho uid đó: thêm (xem khối dưới)
 9) require_writable cho .gbrain (exit 77 nếu không ghi được)
 ```
