@@ -94,7 +94,7 @@ gbrain embed --stale
 | `GBRAIN_MODE` | `classic` | Chọn `classic` hoặc `managed`. |
 | `BRAIN_DIR` | `/data/brain` | Đường dẫn brain bên trong container. |
 | `GBRAIN_SOURCE_ID` | `default` | Source dùng cho managed sync. |
-| `SYNC_INTERVAL` | `900` | Số giây giữa các chu kỳ sync/embed. |
+| `SYNC_INTERVAL` | `900` | Số giây nguyên dương giữa các chu kỳ sync/embed. |
 | `EMBED_MAX_USD_PER_RUN` | `1` | Mức chi tối đa cho mỗi background embedding run; để trống để tắt giới hạn. |
 | `AUTOPILOT_ENABLED` | `false` | Bật autopilot; cần embedding key. |
 | `BRAIN_REMOTE` | — | Git SSH remote tùy chọn cho brain repository. |

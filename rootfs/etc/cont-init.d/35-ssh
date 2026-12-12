@@ -3,15 +3,17 @@ set -e
 . /etc/gbrain/lib.sh
 cd /app
 SSH_RUNTIME_DIR=/home/gbrain/.ssh-runtime; SSH_SRC=
+if [ "$PUID" = 0 ]; then mkdir -p "$SSH_RUNTIME_DIR"; else install -d -o "$PUID" -g "$PGID" -m 700 "$SSH_RUNTIME_DIR"; fi
 for d in "${SSH_MOUNT_DIR:-}" "$HOME/.ssh" /root/.ssh; do [ -n "$d" ] && ls "$d"/id_* >/dev/null 2>&1 && { SSH_SRC=$d; break; }; done
 rm -f /etc/ssh/ssh_config.d/50-gbrain.conf
 keys=
 if [ -n "$SSH_SRC" ]; then
-  as_user mkdir -p "$SSH_RUNTIME_DIR"; as_user chmod 700 "$SSH_RUNTIME_DIR"
+  as_user chmod 700 "$SSH_RUNTIME_DIR"
   for key in "$SSH_SRC"/id_*; do [ -f "$key" ] || continue; case "$key" in *.pub) continue;; esac; name=$(basename "$key"); if as_user cp "$key" "$SSH_RUNTIME_DIR/$name" 2>/dev/null; then as_user chmod 600 "$SSH_RUNTIME_DIR/$name"; keys="$keys $name"; fi; done
 fi
 if [ -n "$keys" ]; then
-  as_user ssh-keyscan -t rsa,ecdsa,ed25519 github.com ssh.github.com > "$SSH_RUNTIME_DIR/known_hosts" 2>/dev/null || true; as_user chmod 644 "$SSH_RUNTIME_DIR/known_hosts"
+  as_user sh -c 'ssh-keyscan -t rsa,ecdsa,ed25519 github.com ssh.github.com > "$1" 2>/dev/null || true' sh "$SSH_RUNTIME_DIR/known_hosts"
+  chmod 644 "$SSH_RUNTIME_DIR/known_hosts"
   { echo 'Host *'; echo '  IdentitiesOnly yes'; echo '  StrictHostKeyChecking accept-new'; echo "  UserKnownHostsFile $SSH_RUNTIME_DIR/known_hosts"; for key in $keys; do echo "  IdentityFile $SSH_RUNTIME_DIR/$key"; done; } > /etc/ssh/ssh_config.d/50-gbrain.conf
   chown 0:0 /etc/ssh/ssh_config.d/50-gbrain.conf; chmod 644 /etc/ssh/ssh_config.d/50-gbrain.conf
   export_env GIT_SSH_COMMAND "ssh -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$SSH_RUNTIME_DIR/known_hosts -o IdentitiesOnly=yes"

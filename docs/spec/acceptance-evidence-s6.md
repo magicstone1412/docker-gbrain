@@ -1,7 +1,7 @@
 ---
 title: S6 migration acceptance evidence
 date: 2026-12-12
-status: partial
+status: partial-with-review-fixes
 ---
 
 # S6 migration acceptance evidence
@@ -16,4 +16,15 @@ Validated with Docker Engine 29.9.3 using `docker-gbrain-s6:latest`, s6-overlay 
 - The fixture uses `sslmode=disable` because its disposable pgvector server does not enable TLS. Production deployments must use the database TLS policy appropriate to their server.
 - After SIGTERM to the exact `serve` PID, s6 restarted `serve` and the container remained running. After SIGKILL to the replacement `serve` PID, s6 stopped its services and the container exited with code `0`.
 
-The following acceptance cases remain open: root-mode end-to-end, real SSH key/remote behavior, enabled-autopilot watchdog restart, an unknown `PUID`, full Compose stack, independent worker restart, upgrade dry-run, CRLF injection, and the unwritable-config failure path. Do not label the migration production-ready until these are run.
+Review fixes verified after the initial runtime pass:
+
+- Compose renders `EMBED_MAX_USD_PER_RUN` as `"1"` when unset and preserves an explicit empty value as the opt-out.
+- `PUID` and `PGID` are written to the s6 container environment; the refresh helper was invoked with a stub and confirmed to use `s6-applyuidgid -u 1234 -g 2345` for `gbrain sources refresh`.
+- With a read-only fake SSH key mount and `PUID=1234 PGID=2345`, `.ssh-runtime`, copied private key, and `known_hosts` were created with expected ownership/modes (`1234:2345`, 0700/0600/0644).
+- `SYNC_INTERVAL=0` fails initialization with a clear positive-integer validation error.
+- Watchdog relaunch now confirms daemon liveness before counting a restart as successful; failed launches remain bounded by the retry limit.
+- The image rebuilt successfully after the fixes.
+
+A disposable full container attempt also successfully reached all supervised services in classic mode; however the fixture database configuration did not support GBrain DB access after startup and therefore does not count as a full healthy database acceptance test. Managed mode rejected the fresh fixture’s source path before services started.
+
+Still open: healthy database-backed startup and full Compose stack, root-mode end-to-end, real SSH remote/fingerprint behavior, enabled-autopilot watchdog relaunch, independent worker restart, upgrade dry-run, CRLF injection, unwritable-config failure, and managed-refresh identity against a real registered source. Do not label the migration production-ready until these are run.

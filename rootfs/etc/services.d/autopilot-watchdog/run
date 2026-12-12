@@ -14,12 +14,23 @@ fi
 [ "${AUTOPILOT_WATCHDOG:-true}" = true ] || idle_forever
 interval="${AUTOPILOT_WATCHDOG_INTERVAL:-60}"; max="${AUTOPILOT_WATCHDOG_MAX_RESTARTS:-5}"
 is_uint "$interval" && is_uint "$max" || idle_forever
-fails=0; restarts=0
+fails=0; attempts=0; restarts=0
 while :; do
   sleep "$interval"
   autopilot_alive && { fails=0; restarts=0; continue; }
   fails=$((fails + 1)); [ "$fails" -ge 2 ] || continue
-  [ "$restarts" -lt "$max" ] || { echo '[watchdog] autopilot remains down; worker continues'; write_state lost; idle_forever; }
-  restarts=$((restarts + 1)); fails=0; echo "[watchdog] autopilot is not running; restart $restarts/$max"
-  clear_dead_autopilot_lock || true; launch_autopilot || true
+  [ "$attempts" -lt "$max" ] || { echo '[watchdog] autopilot remains down; worker continues'; write_state lost; idle_forever; }
+  attempts=$((attempts + 1)); fails=0; echo "[watchdog] autopilot is not running; launch attempt $attempts/$max"
+  clear_dead_autopilot_lock || true
+  if launch_autopilot; then
+    i=0; while [ "$i" -lt 6 ] && ! autopilot_alive; do sleep 5; i=$((i + 1)); done
+    if autopilot_alive; then
+      restarts=$((restarts + 1)); attempts=0
+      echo "[watchdog] autopilot restart $restarts confirmed live"; fails=0
+    else
+      echo "[watchdog] autopilot restart $restarts/$max failed to become live"; fails=1
+    fi
+  else
+    echo "[watchdog] autopilot launch $restarts/$max failed"; fails=1
+  fi
 done

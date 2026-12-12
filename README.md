@@ -84,7 +84,7 @@ Supported runtime variables:
 | `ANTHROPIC_API_KEY` | — | Optional chat provider for autopilot. |
 | `OPENAI_BASE_URL` | — | Optional OpenAI-compatible endpoint; a missing `/v1` suffix is added. |
 | `ANTHROPIC_BASE_URL` | — | Optional Anthropic-compatible endpoint; a missing `/v1` suffix is added. |
-| `SYNC_INTERVAL` | `900` | Seconds between sync/embed cycles. |
+| `SYNC_INTERVAL` | `900` | Positive integer seconds between sync/embed cycles. |
 | `EMBED_MAX_USD_PER_RUN` | `1` | Per-run cap passed to background embedding. Set empty to disable the cap. |
 | `GBRAIN_MODE` | `classic` | `classic` uses the Git auto-commit/sync flow; `managed` uses `gbrain sync --source default --no-pull` and disables the auto-commit watcher. |
 | `GBRAIN_REFRESH_UPSTREAM` | `false` | Managed mode only: runs `gbrain sources refresh <source>` (fast-forward to origin) before each sync cycle, so commits pushed to the remote from another machine reach this checkout. Ignored without an `origin` remote; a refused or failed refresh never stops the sync. |

@@ -13,16 +13,18 @@ case "$GBRAIN_REFRESH_UPSTREAM" in true|false) ;; *) echo "Invalid GBRAIN_REFRES
 [ "$(id -u)" = 0 ] || { echo "[error] direct non-root container startup is unsupported; start as root and set PUID/PGID." >&2; exit 2; }
 PUID="${PUID:-0}"; PGID="${PGID:-$PUID}"
 is_uint "$PUID" && is_uint "$PGID" || { echo "Invalid PUID/PGID: $PUID/$PGID (expected numeric ids)" >&2; exit 2; }
+SYNC_INTERVAL="${SYNC_INTERVAL:-900}"
+is_uint "$SYNC_INTERVAL" && [ "$SYNC_INTERVAL" -gt 0 ] || { echo "Invalid SYNC_INTERVAL: $SYNC_INTERVAL (expected positive integer seconds)" >&2; exit 2; }
 HOME="${GBRAIN_HOME:-/root}"; export HOME; GBRAIN_DIR="$HOME/.gbrain"
 mkdir -p "$HOME" "$GBRAIN_DIR" "$BRAIN_DIR" "$GBRAIN_RUN"; chmod 755 "$GBRAIN_RUN"
 if [ "$PUID" != 0 ]; then
   chgrp "$PGID" /root && chmod g+x /root || { echo "[error] cannot grant target group traversal to /root for the recorded lock path." >&2; exit 77; }
-  rm -rf /home/gbrain/.ssh-runtime
+  fix_owner /home/gbrain/.ssh-runtime recursive
   fix_owner "$GBRAIN_DIR" recursive; fix_owner "$BRAIN_DIR" recursive
   fix_owner "$HOME" shallow; fix_owner "$(dirname "$BRAIN_DIR")" shallow
   if ! getent passwd "$PUID" >/dev/null 2>&1; then echo "gbrain-uid${PUID}:x:${PUID}:${PGID}:gbrain:${HOME}:/bin/sh" >> /etc/passwd; fi
 fi
 require_writable "$GBRAIN_DIR"
-for pair in "HOME:$HOME" "PUID:$PUID" "PGID:$PGID" "GBRAIN_DIR:$GBRAIN_DIR" "BRAIN_DIR:$BRAIN_DIR" "GBRAIN_MODE:$GBRAIN_MODE" "GBRAIN_SOURCE_ID:$GBRAIN_SOURCE_ID" "GBRAIN_REFRESH_UPSTREAM:$GBRAIN_REFRESH_UPSTREAM"; do export_env "${pair%%:*}" "${pair#*:}"; done
+for pair in "HOME:$HOME" "PUID:$PUID" "PGID:$PGID" "GBRAIN_DIR:$GBRAIN_DIR" "BRAIN_DIR:$BRAIN_DIR" "GBRAIN_MODE:$GBRAIN_MODE" "GBRAIN_SOURCE_ID:$GBRAIN_SOURCE_ID" "GBRAIN_REFRESH_UPSTREAM:$GBRAIN_REFRESH_UPSTREAM" "SYNC_INTERVAL:$SYNC_INTERVAL"; do export_env "${pair%%:*}" "${pair#*:}"; done
 echo "Running as uid:gid $PUID:$PGID (HOME=$HOME)"
 echo "gbrain build: $(tr '\n' ' ' < /app/.gbrain-build-info)"

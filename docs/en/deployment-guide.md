@@ -94,7 +94,7 @@ gbrain embed --stale
 | `GBRAIN_MODE` | `classic` | Choose `classic` or `managed`. |
 | `BRAIN_DIR` | `/data/brain` | Brain path inside the container. |
 | `GBRAIN_SOURCE_ID` | `default` | Source used for managed sync. |
-| `SYNC_INTERVAL` | `900` | Seconds between sync/embed cycles. |
+| `SYNC_INTERVAL` | `900` | Positive integer seconds between sync/embed cycles. |
 | `EMBED_MAX_USD_PER_RUN` | `1` | Spend cap per background embedding run; leave empty to disable the cap. |
 | `AUTOPILOT_ENABLED` | `false` | Enable autopilot; requires an embedding key. |
 | `BRAIN_REMOTE` | — | Optional Git SSH remote for the brain repository. |
