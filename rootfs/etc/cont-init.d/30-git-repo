@@ -1,0 +1,11 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+echo "Configuring brain repo ($BRAIN_DIR)..."
+as_user mkdir -p "$BRAIN_DIR"; require_writable "$BRAIN_DIR"
+is_mountpoint "$BRAIN_DIR" || echo "  [warn] $BRAIN_DIR is not a mount point: the brain is lost on recreate"
+if [ "$GBRAIN_MODE" = managed ] && ! is_mountpoint "$(dirname "$BRAIN_DIR")"; then echo "  [warn] managed mode: brain parent is not a mount point"; fi
+as_user git config --global core.editor true; as_user git config --global pull.rebase false; as_user git config --global merge.conflictstyle diff3
+if ! as_user git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$BRAIN_DIR"; then as_user git config --global --add safe.directory "$BRAIN_DIR"; fi
+if [ ! -d "$BRAIN_DIR/.git" ]; then as_user git -C "$BRAIN_DIR" init; as_user git -C "$BRAIN_DIR" config user.email gbrain@local; as_user git -C "$BRAIN_DIR" config user.name GBrain; as_user git -C "$BRAIN_DIR" commit --allow-empty -m 'init brain repo'; else as_user git -C "$BRAIN_DIR" config user.email gbrain@local || true; as_user git -C "$BRAIN_DIR" config user.name GBrain || true; fi

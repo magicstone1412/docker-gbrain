@@ -8,8 +8,9 @@ This repository is a Docker wrapper around upstream [`garrytan/gbrain`](https://
 
 - `Dockerfile` builds gbrain from an upstream tag and installs the runtime dependencies.
 - `GBRAIN_VERSION` is the CI pin (`v0.60.809.0` currently).
-- `entrypoint.sh` is the image's real entrypoint.
-- `docker-compose.yml` is a managed-mode deployment template: it references the published image `skywirex/gbrain:latest` (the tag must include the current entrypoint with `GBRAIN_MODE` support), starts its own healthy `pgvector/pgvector:pg16` database, and bind-mounts local state, brain, gbrain config, and SSH keys.
+- `Dockerfile` builds the s6-overlay image; `rootfs/` contains its init and supervised service scripts.
+- `entrypoint.sh` is retained inside the image as `/entrypoint.legacy.sh` for rollback.
+- `docker-compose.yml` is a managed-mode deployment template: it references the published image `skywirex/gbrain:s6`, starts its own healthy `pgvector/pgvector:pg16` database, and bind-mounts local state, brain, gbrain config, and SSH keys.
 - `README.md` is the user-facing source of truth for runtime variables and deployment caveats.
 
 ## Validation
@@ -26,6 +27,7 @@ Before committing, at minimum inspect the diff and run shell syntax validation w
 
 ```sh
 sh -n entrypoint.sh
+find rootfs/etc/cont-init.d rootfs/etc/services.d -type f -name run -o -name finish | xargs -r -n1 sh -n
 git diff --check
 git status --short
 ```
@@ -39,22 +41,23 @@ git status --short
 - `gbrain init` rewrites config, so embedding configuration and paid-run preapproval must be applied after init.
 - Existing databases are detected through the `pages` table. First initialization and migration-only startup are intentionally separate paths.
 - `/data/brain` is persistent user content. Startup points the default database source there and initializes/configures it as a Git repository.
+- s6-overlay is PID 1. The container must start as root; `PUID`/`PGID` select the uid/gid for gbrain services. Direct non-root startup is unsupported.
 - `GBRAIN_MODE=classic` (default) starts the 30-second auto-commit watcher and runs `gbrain sync --repo /data/brain`.
 - `GBRAIN_MODE=managed` disables auto-commit and runs `gbrain sync --source default --no-pull`. Startup reads `gbrain sources writer status` and warns if `git_durability` is not `on`/`enabled` (it never changes it).
 - `GBRAIN_REFRESH_UPSTREAM=true` (managed mode only, default false) runs `gbrain sources refresh <source>` before each sync cycle, fast-forwarding the checkout to origin. It is ignored in classic mode or without an `origin` remote, and a refused or failed refresh never stops the subsequent sync.
 - Both modes run stale embedding on successful sync when an embedding key is configured. `SYNC_INTERVAL` defaults to 900 seconds; `EMBED_MAX_USD_PER_RUN` defaults to 1 USD.
 - `AUTOPILOT_ENABLED=true` requires an embedding key. The entrypoint runs `gbrain autopilot --install --yes --no-inject --brain host` to prepare metadata/env, but does not execute its generated wrapper because that wrapper does not pass `--no-worker`. It launches `gbrain autopilot --no-worker --brain host` directly. Live env keys are mirrored into `~/.gbrain/env` (0600) each start.
 - The entrypoint always starts exactly one independent `gbrain jobs work` worker, regardless of autopilot state. Autopilot uses `--no-worker` and dispatches jobs to the queue; it never owns or spawns a worker. Startup runs a read-only `timeout 30 gbrain autopilot --status --json` sanity check when launched (exit 1 stale/not-run/paused/stalled, exit 2 self-disabled) that never stops startup. An operator `autopilot pause` writes `~/.gbrain/autopilot-operator-paused` on the `.config` volume, surviving container restarts (kept by `--install` and `gbrain upgrade`); it holds daemon cycles and job claiming but not the sync+embed loop, and it is never lifted at startup — resume via `docker exec gbrain gbrain autopilot resume`. At startup the entrypoint deletes any surviving `~/.gbrain/autopilot.lock`/`autopilot.pid` (the bind-mounted `.config` volume keeps them, but the fresh PID namespace would make the daemon refuse to start) and rotates `autopilot.log` into timestamped copies (newest 5 kept). The autopilot watchdog relaunches the daemon in dispatch-only mode; the job worker continues independently.
-- The foreground process is `gbrain serve --http --port 7333 --bind 0.0.0.0`; an optional `GBRAIN_PUBLIC_URL` is appended as `--public-url` so the OAuth issuer matches the URL clients actually call.
+- The supervised server is `gbrain serve --http --port 7333 --bind 0.0.0.0`; an optional `GBRAIN_PUBLIC_URL` is appended as `--public-url` so the OAuth issuer matches the URL clients actually call. An unexpected server crash halts the container for the restart policy.
 
 ## Secrets and SSH
 
 - Do not log or commit API keys, database credentials, SSH keys, `.config`, `brain`, or runtime state.
 - Custom `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` values are normalized with a `/v1` suffix when absent.
-- Private brain remotes use host SSH keys mounted read-only at `/root/.ssh`. `GIT_SSH_COMMAND` must use writable `/tmp/known_hosts`, never `/root/.ssh/known_hosts`.
+- Private brain remotes use host SSH keys mounted read-only at `/home/gbrain/.ssh`. `GIT_SSH_COMMAND` must use writable `/tmp/known_hosts`, never the read-only mount.
 - `BRAIN_REMOTE` configures `origin` and branch tracking when SSH keys are available.
 - The Compose file publishes port 7333 on all host interfaces. Treat the MCP endpoint as network-accessible and restrict it at the firewall/private network in real deployments.
-- Compose defaults to `GBRAIN_MODE=managed`, `SYNC_INTERVAL=600`, `AUTOPILOT_ENABLED=true`, and `GBRAIN_REFRESH_UPSTREAM=true`; do not confuse these deployment defaults with the `entrypoint.sh` defaults (`classic`, 900, and false).
+- Compose defaults to the `skywirex/gbrain:s6` image, `GBRAIN_MODE=managed`, `SYNC_INTERVAL=600`, `AUTOPILOT_ENABLED=true`, and `GBRAIN_REFRESH_UPSTREAM=true`; do not confuse these deployment defaults with the rootfs service defaults (`classic`, 900, and false).
 
 ## Change guidance
 

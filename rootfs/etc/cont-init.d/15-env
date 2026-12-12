@@ -1,0 +1,8 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+normalize_base_url() { case "$1" in */v[0-9]|*/v[0-9]/) printf %s "$1" ;; */) printf '%sv1' "$1" ;; *) printf '%s/v1' "$1" ;; esac; }
+echo "API key status:"
+for var in VOYAGE_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY; do val=$(printenv "$var" 2>/dev/null || true); [ -n "$val" ] && echo "  ✓ $var is set" || echo "  - $var not set"; done
+for var in ANTHROPIC_BASE_URL OPENAI_BASE_URL; do val=$(printenv "$var" 2>/dev/null || true); [ -n "$val" ] || continue; norm=$(normalize_base_url "$val"); [ "$norm" = "$val" ] || echo "  ⚠ $var missing /v1 — normalizing: $val -> $norm"; export_env "$var" "$norm"; done

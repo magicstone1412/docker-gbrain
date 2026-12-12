@@ -1,0 +1,5 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+if [ "$GBRAIN_MODE" = managed ]; then status=$(as_user gbrain sources writer status "$GBRAIN_SOURCE_ID" --brain host --json 2>/dev/null || true); printf %s "$status" | grep -Eq '"git_durability"[[:space:]]*:[[:space:]]*"(on|enabled)"' && echo 'Git durability: on' || echo "  [warn] managed mode: git_durability is not on/enabled for source '$GBRAIN_SOURCE_ID'."; fi

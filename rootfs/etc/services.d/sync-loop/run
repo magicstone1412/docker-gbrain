@@ -1,0 +1,14 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+refresh_upstream
+SYNC_OK=false
+if [ "$GBRAIN_MODE" = managed ]; then as_user gbrain sync --source "$GBRAIN_SOURCE_ID" --no-pull && SYNC_OK=true || true; else as_user gbrain sync --repo "$BRAIN_DIR" && SYNC_OK=true || true; fi
+if [ "$SYNC_OK" = true ]; then
+  if [ -n "${VOYAGE_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ]; then # shellcheck disable=SC2086
+    as_user gbrain embed --stale ${EMBED_CAP_ARGS:-} || echo '[embed] embed failed, will retry next cycle'
+  else echo '[embed] skipped — no embedding API key set'; fi
+else echo "[sync] sync failed, will retry in ${SYNC_INTERVAL:-900}s"; fi
+echo "[sync] cycle ended, next in ${SYNC_INTERVAL:-900}s..."
+exec sleep "${SYNC_INTERVAL:-900}"

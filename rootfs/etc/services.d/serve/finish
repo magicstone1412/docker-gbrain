@@ -1,0 +1,5 @@
+#!/command/with-contenv sh
+set -e
+code="${1:-1}"; sig="${2:-0}"
+if [ "$code" = 0 ] || { [ "$code" = 256 ] && [ "$sig" = 15 ]; }; then exit 0; fi
+exec /run/s6/basedir/bin/halt

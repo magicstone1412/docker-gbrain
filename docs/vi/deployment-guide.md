@@ -11,7 +11,7 @@ Repository này cung cấp Docker wrapper cho [gbrain](https://github.com/garryt
 - tùy chọn chạy autopilot và job worker;
 - cung cấp HTTP MCP server tại cổng `7333`.
 
-Mặc định entrypoint chạy ở chế độ `classic`. File `docker-compose.yml` được cấu hình cho chế độ `managed` và sử dụng image đã publish `skywirex/gbrain:latest`.
+Runtime s6-overlay mặc định chạy ở chế độ `classic`. File `docker-compose.yml` được cấu hình cho chế độ `managed` và sử dụng image đã publish `skywirex/gbrain:s6`.
 
 ## 2. Yêu cầu
 
@@ -99,7 +99,8 @@ gbrain embed --stale
 | `AUTOPILOT_ENABLED` | `false` | Bật autopilot; cần embedding key. |
 | `BRAIN_REMOTE` | — | Git SSH remote tùy chọn cho brain repository. |
 | `GBRAIN_PUBLIC_URL` | — | URL thực tế mà client gọi; được truyền cho OAuth issuer. |
-| `GBRAIN_HOME` | — | Thư mục gốc tùy chọn của gbrain state và config. |
+| `GBRAIN_HOME` | `/home/gbrain` | Thư mục gốc của gbrain state và config. |
+| `PUID` / `PGID` | `0` / `PUID` | UID/GID dùng cho các process gbrain được s6 giám sát. Container phải khởi động bằng root để s6 khởi tạo và giám sát service. |
 
 ## 7. Quyền ghi và tính nhất quán của Brain
 
@@ -176,7 +177,7 @@ Không chuyển một managed brain về `classic` nếu chưa deactivate writer
 
 ## 9. Brain repository và SSH remote
 
-Mount `/data/brain` để giữ nội dung qua các lần recreate container. Ở lần chạy đầu, entrypoint:
+Mount `/data/brain` để giữ nội dung qua các lần recreate container. Ở lần chạy đầu, các script khởi tạo của s6:
 
 1. khởi tạo thư mục thành Git repository nếu cần;
 2. trỏ source mặc định của database vào đường dẫn này;
@@ -186,24 +187,25 @@ Ví dụ dùng private SSH remote:
 
 ```sh
 -e BRAIN_REMOTE='git@github.com:you/brain.git' \
--v "$HOME/.ssh:/root/.ssh:ro"
+-v "$HOME/.ssh:/home/gbrain/.ssh:ro"
 ```
 
-Vì `/root/.ssh` được mount read-only, known hosts được ghi vào `/tmp/known_hosts`. `GIT_SSH_COMMAND` phải dùng đường dẫn writable này. Nếu không mount SSH keys, repository vẫn hoạt động local-only.
+Các bước khởi tạo của s6 copy key vào `/home/gbrain/.ssh-runtime`. Vì mount nguồn là read-only, known hosts được ghi vào `/tmp/known_hosts`. `GIT_SSH_COMMAND` phải dùng đường dẫn writable này. Nếu không mount SSH keys, repository vẫn hoạt động local-only.
 
 ## 10. Chạy bằng Docker Compose
 
 Compose tạo một PostgreSQL `pgvector` riêng và chờ health check trước khi khởi động gbrain. Stack mặc định:
 
-- dùng image `skywirex/gbrain:latest`, không build từ thư mục hiện tại;
+- dùng image `skywirex/gbrain:s6`, không build từ thư mục hiện tại;
 - dùng database `gbrain`, user `gbrain`, password phát triển `gbrain123`;
 - bật `GBRAIN_MODE=managed`;
 - bật autopilot;
 - đặt `SYNC_INTERVAL=600`;
 - mount `./state` vào `/data`;
 - mount `./brain` vào `/data/brain`;
-- mount `./.config` vào `/root/.gbrain`;
-- mount `${HOME}/.ssh` read-only vào `/root/.ssh`;
+- mount `./.config` vào `/home/gbrain/.gbrain` và path lock legacy `/root/.gbrain`;
+- mount `${HOME}/.ssh` read-only vào `/home/gbrain/.ssh`;
+- khởi động s6 bằng root, sau đó chạy service gbrain bằng `PUID:PGID` (mặc định `1000:1000`); không hỗ trợ khởi động container trực tiếp bằng non-root;
 - publish cổng `7333` trên mọi interface của host.
 
 Khởi động:
@@ -217,11 +219,11 @@ Có thể đặt các biến tùy chọn trong file `.env`, chẳng hạn `OPENA
 
 ### Lưu ý khi phát triển image
 
-Compose dùng image đã publish. Vì vậy thay đổi local trong `Dockerfile` hoặc `entrypoint.sh` không tự động được sử dụng. Để kiểm thử thay đổi local, hãy build image rồi chạy trực tiếp, hoặc chủ động đổi service Compose sang `build: .`.
+Compose dùng image đã publish. Vì vậy thay đổi local trong image không tự động được sử dụng. Để kiểm thử, hãy build image rồi chạy trực tiếp, hoặc chủ động đổi service Compose sang `build: .`.
 
 ## 11. Trình tự khởi động
 
-Entrypoint thực hiện các bước sau:
+s6-overlay chạy các bước khởi tạo theo thứ tự, sau đó giám sát các process chạy lâu:
 
 1. Chờ `gbrain-postgres:5432` sẵn sàng.
 2. Kiểm tra sự hiện diện của API keys và chuẩn hóa custom base URLs.
@@ -229,16 +231,15 @@ Entrypoint thực hiện các bước sau:
 4. Chạy `gbrain init` cho lần đầu hoặc chạy migrations cho database hiện có.
 5. Áp dụng lại embedding configuration và giới hạn chi phí sau `init`.
 6. Khởi tạo brain repository và cập nhật local path của source.
-7. Chạy classic watcher hoặc managed sync tùy `GBRAIN_MODE`.
-8. Định kỳ sync và embed nội dung stale nếu có embedding key.
-9. Tùy chọn khởi động autopilot; nếu autopilot không sở hữu worker, khởi động `gbrain jobs work`.
-10. Chạy foreground server:
+7. Chạy classic watcher chỉ trong classic mode và giám sát sync/embed loop ở cả hai mode.
+8. Giám sát một `gbrain jobs work` worker độc lập; autopilot tùy chọn chạy dispatch-only với `--no-worker`.
+9. Giám sát HTTP server:
 
 ```sh
 gbrain serve --http --port 7333 --bind 0.0.0.0
 ```
 
-Nếu đặt `GBRAIN_PUBLIC_URL`, entrypoint thêm `--public-url` để OAuth issuer khớp với URL mà client thực sự sử dụng.
+Nếu đặt `GBRAIN_PUBLIC_URL`, service server thêm `--public-url` để OAuth issuer khớp với URL mà client thực sự sử dụng. Crash bất ngờ của server sẽ halt container để restart policy khôi phục.
 
 ## 12. Bảo mật và vận hành
 
@@ -246,5 +247,6 @@ Nếu đặt `GBRAIN_PUBLIC_URL`, entrypoint thêm `--public-url` để OAuth is
 - Cổng `7333` đang được publish trên `0.0.0.0`; hãy giới hạn bằng firewall, private network hoặc bind vào interface riêng.
 - Không commit API keys, SSH keys, `.config`, `brain` hoặc runtime state.
 - Dùng volume/bind mount persistent cho database, `/data` và `/data/brain`.
+- Không đặt Compose `user:` vì s6 cần root lúc khởi động. Dùng `PUID` và `PGID` khớp với ownership của file mount. Config mount legacy chỉ cho PGID đã chọn đi qua `/root`; user khác trong container không thể traverse `/root`.
 - Khi đổi provider embedding, kiểm tra dimension và chạy lại `gbrain embed --stale`.
 - Trước khi dùng managed mode, xác nhận source đúng path, đã claim/activate và có chính sách writer phù hợp.

@@ -11,7 +11,7 @@ This repository provides a Docker wrapper for [gbrain](https://github.com/garryt
 - optionally run autopilot and the job worker;
 - serve an HTTP MCP server on port `7333`.
 
-By default the entrypoint runs in `classic` mode. The `docker-compose.yml` file is configured for `managed` mode and uses the published image `skywirex/gbrain:latest`.
+The s6-overlay runtime defaults to `classic` mode. The `docker-compose.yml` file is configured for `managed` mode and uses the published image `skywirex/gbrain:s6`.
 
 ## 2. Requirements
 
@@ -99,7 +99,8 @@ gbrain embed --stale
 | `AUTOPILOT_ENABLED` | `false` | Enable autopilot; requires an embedding key. |
 | `BRAIN_REMOTE` | — | Optional Git SSH remote for the brain repository. |
 | `GBRAIN_PUBLIC_URL` | — | The URL clients actually call; passed through to the OAuth issuer. |
-| `GBRAIN_HOME` | — | Optional root directory for gbrain state and config. |
+| `GBRAIN_HOME` | `/home/gbrain` | Root directory for gbrain state and config. |
+| `PUID` / `PGID` | `0` / `PUID` | UID/GID used by supervised gbrain processes. The container itself must start as root so s6 can initialize and supervise services. |
 
 ## 7. Write ownership and brain consistency
 
@@ -176,7 +177,7 @@ Do not switch a managed brain back to `classic` without deactivating the writer 
 
 ## 9. Brain repository and SSH remote
 
-Mount `/data/brain` to keep content across container recreations. On first run, the entrypoint:
+Mount `/data/brain` to keep content across container recreations. On first run, s6 initialization:
 
 1. initializes the directory as a Git repository if needed;
 2. points the database's default source at this path;
@@ -186,24 +187,25 @@ Example with a private SSH remote:
 
 ```sh
 -e BRAIN_REMOTE='git@github.com:you/brain.git' \
--v "$HOME/.ssh:/root/.ssh:ro"
+-v "$HOME/.ssh:/home/gbrain/.ssh:ro"
 ```
 
-Since `/root/.ssh` is mounted read-only, known hosts are written to `/tmp/known_hosts`. `GIT_SSH_COMMAND` must use this writable path. If no SSH keys are mounted, the repository still works local-only.
+The s6 initialization stages keys into `/home/gbrain/.ssh-runtime`. Since the source mount is read-only, known hosts are written to `/tmp/known_hosts`. `GIT_SSH_COMMAND` must use this writable path. If no SSH keys are mounted, the repository still works local-only.
 
 ## 10. Running with Docker Compose
 
 Compose creates its own `pgvector` PostgreSQL and waits for its health check before starting gbrain. The default stack:
 
-- uses the published image `skywirex/gbrain:latest`, not a build from this directory;
+- uses the published image `skywirex/gbrain:s6`, not a build from this directory;
 - uses database `gbrain`, user `gbrain`, development password `gbrain123`;
 - enables `GBRAIN_MODE=managed`;
 - enables autopilot;
 - sets `SYNC_INTERVAL=600`;
 - mounts `./state` at `/data`;
 - mounts `./brain` at `/data/brain`;
-- mounts `./.config` at `/root/.gbrain`;
-- mounts `${HOME}/.ssh` read-only at `/root/.ssh`;
+- mounts `./.config` at `/home/gbrain/.gbrain` and the legacy lock path `/root/.gbrain`;
+- mounts `${HOME}/.ssh` read-only at `/home/gbrain/.ssh`;
+- starts s6 as root, then runs gbrain services as `PUID:PGID` (default `1000:1000`); direct non-root container startup is unsupported;
 - publishes port `7333` on all host interfaces.
 
 Start it:
@@ -217,11 +219,11 @@ Optional variables can go in a `.env` file, for example `OPENAI_API_KEY`, `ANTHR
 
 ### Note when developing the image
 
-Compose uses the published image. Local changes to the `Dockerfile` or `entrypoint.sh` therefore do not take effect automatically. To test local changes, build the image and run it directly, or deliberately switch the Compose service to `build: .`.
+Compose uses the published image. Local image changes therefore do not take effect automatically. To test them, build the image and run it directly, or deliberately switch the Compose service to `build: .`.
 
 ## 11. Startup sequence
 
-The entrypoint performs the following steps:
+s6-overlay runs ordered initialization, then supervises these long-running processes:
 
 1. Waits for `gbrain-postgres:5432` to be ready.
 2. Checks for API keys and normalizes custom base URLs.
@@ -229,16 +231,15 @@ The entrypoint performs the following steps:
 4. Runs `gbrain init` on first run, or runs migrations for an existing database.
 5. Re-applies the embedding configuration and spend cap after `init`.
 6. Initializes the brain repository and updates the source's local path.
-7. Runs the classic watcher or managed sync depending on `GBRAIN_MODE`.
-8. Periodically syncs and embeds stale content when an embedding key is configured.
-9. Optionally starts autopilot; if autopilot does not own the worker, starts `gbrain jobs work`.
-10. Runs the foreground server:
+7. Runs the classic watcher only in classic mode and supervises the sync/embed loop in both modes.
+8. Supervises one independent `gbrain jobs work` worker; optional autopilot is dispatch-only and runs with `--no-worker`.
+9. Supervises the HTTP server:
 
 ```sh
 gbrain serve --http --port 7333 --bind 0.0.0.0
 ```
 
-If `GBRAIN_PUBLIC_URL` is set, the entrypoint appends `--public-url` so the OAuth issuer matches the URL clients actually use.
+If `GBRAIN_PUBLIC_URL` is set, the server service appends `--public-url` so the OAuth issuer matches the URL clients actually use. An unexpected server crash halts the container so its restart policy can recover it.
 
 ## 12. Security and operations
 
@@ -246,5 +247,6 @@ If `GBRAIN_PUBLIC_URL` is set, the entrypoint appends `--public-url` so the OAut
 - Port `7333` is published on `0.0.0.0`; restrict it with a firewall, a private network, or a bind to a specific interface.
 - Never commit API keys, SSH keys, `.config`, `brain`, or runtime state.
 - Use persistent volumes/bind mounts for the database, `/data`, and `/data/brain`.
+- Do not set Compose `user:`: s6 needs root at startup. Use `PUID` and `PGID` to match ownership of mounted files. The legacy config mount remains accessible through `/root` only to the selected PGID; other container users cannot traverse `/root`.
 - When switching embedding providers, check the dimensions and run `gbrain embed --stale` again.
 - Before using managed mode, confirm the source has the right path, has been claimed/activated, and has the correct writer policy.

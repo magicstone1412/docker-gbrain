@@ -19,13 +19,8 @@ services:
       - gbrain-net
 
   gbrain:
-    # IMPORTANT: this entrypoint (GBRAIN_MODE support) is baked into the image,
-    # so use a NEW tag. The old tag v0.60.310.0 holds the previous entrypoint,
-    # which ignores GBRAIN_MODE and would run the classic loops on a managed
-    # brain. Build and push this tag first (see Dockerfile); until then this
-    # fails loudly on pull instead of silently running the wrong entrypoint.
-    image: skywirex/gbrain:latest
-    init: true                # reap zombies and forward signals to the background loops
+    # s6-overlay is PID 1. Publish this tag only after the s6 runtime checks pass.
+    image: skywirex/gbrain:s6
     stop_grace_period: 60s    # let serve and workers drain before SIGKILL
     logging:
       driver: json-file
@@ -59,21 +54,16 @@ services:
       BRAIN_REMOTE: ${BRAIN_REMOTE:-}
       # --- Run as root OR non-root ---
       # PUID/PGID unset (or 0): run as root, exactly like before.
-      # PUID/PGID set: the entrypoint starts as root, chowns ./brain, ./state
-      # and ./.config to that uid:gid, then drops privileges. Set them to the
-      # owner of the host files, ideally your own user (put PUID=$(id -u) and
-      # PGID=$(id -g) in .env) so the mounted SSH key is readable too.
-      # (Alternative without any chown: `user: "1000:1000"` on this service,
-      # with the host dirs already owned by that uid.)
+      # PUID/PGID set: s6 starts as root, repairs ownership, then runs services
+      # as that uid:gid. Set them to the host-file owner so the mounted SSH key
+      # is readable too. Direct non-root startup is unsupported.
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
       # Home and config location, identical for root and non-root (also set in
       # the Dockerfile). The volume mounts below must target this path.
       GBRAIN_HOME: /home/gbrain
-      # SSH is configured by the entrypoint: it copies the mounted keys to
-      # /home/gbrain/.ssh-runtime (0700, keys 0600) and writes an ssh_config the
-      # image includes system-wide, so the :ro mount works for any uid, also in
-      # `docker exec` shells. GIT_SSH_COMMAND no longer needs to be set here.
+      # s6 copies keys to /home/gbrain/.ssh-runtime (0700, keys 0600) and
+      # writes a root-owned system SSH config usable by docker exec shells.
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: /data/brain
@@ -93,8 +83,8 @@ services:
       # /root/.gbrain/persistence/locks/<id>.lock while the container ran as
       # root, and gbrain never relocates a recorded lock (it always wins over
       # any env). Same host dir, second mount point, so the recorded path stays
-      # valid. The entrypoint makes /root traversable (chmod o+x) for the
-      # non-root writer.
+      # valid. s6 grants traversal only to the target PGID; other users cannot
+      # traverse /root.
       - ./.config:/root/.gbrain
       - ${HOME}/.ssh:/home/gbrain/.ssh:ro
     depends_on:

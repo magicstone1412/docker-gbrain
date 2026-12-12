@@ -1,0 +1,13 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+if [ "${AUTOPILOT_ENABLED:-false}" != true ]; then echo 'Autopilot disabled (set AUTOPILOT_ENABLED=true to enable).'; write_state off; exit 0; fi
+if [ -z "${VOYAGE_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then echo 'Autopilot skipped — no embedding API key is set.'; write_state off; exit 0; fi
+rm -f "$GBRAIN_DIR/autopilot.lock" "$GBRAIN_DIR/autopilot.pid" 2>/dev/null || echo '  [warn] could not clear stale autopilot lock/pid'
+if [ -s "$GBRAIN_DIR/autopilot.log" ]; then cp "$GBRAIN_DIR/autopilot.log" "$GBRAIN_DIR/autopilot.log.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true; ls -1t "$GBRAIN_DIR"/autopilot.log.2* 2>/dev/null | tail -n +6 | while read -r old; do rm -f "$old"; done; fi
+if as_user gbrain autopilot --install --yes --no-inject --brain host; then
+  envfile="$GBRAIN_DIR/env"; as_user touch "$envfile"; as_user chmod 600 "$envfile"
+  for var in VOYAGE_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_BASE_URL OPENAI_BASE_URL; do val=$(printenv "$var" 2>/dev/null || true); [ -n "$val" ] || continue; tmp=$(mktemp); as_user sh -c "grep -v '^$var=' '$envfile' > '$tmp' || true"; printf "%s='%s'\n" "$var" "$(printf %s "$val" | sed "s/'/'\\\\''/g")" >> "$tmp"; as_user mv "$tmp" "$envfile"; done
+  write_state ready
+else echo '  [warn] autopilot install failed; worker continues'; write_state lost; fi

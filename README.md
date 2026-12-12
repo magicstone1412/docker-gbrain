@@ -2,13 +2,14 @@
 
 Docker wrapper for [gbrain](https://github.com/garrytan/gbrain). The image builds gbrain from upstream source, initializes it against PostgreSQL, persists the brain as a Git repository, and exposes gbrain's HTTP MCP server on port `7333`.
 
-This repository contains the image build and the runtime entrypoint. The checked-in Compose file is a managed-mode deployment template for the published image.
+This repository contains the image build and the s6-overlay runtime. The checked-in Compose file is a managed-mode deployment template for the published image.
 
 ## What is in this repository
 
 - `Dockerfile` — multi-stage Bun image build. By default it resolves the newest upstream `v*` tag and downloads that tag's source archive; CI passes the pinned value from `GBRAIN_VERSION`.
-- `entrypoint.sh` — database initialization, embedding configuration, brain-repository setup, sync/embed jobs, optional autopilot, job worker, and the foreground MCP server.
-- `docker-compose.yml` — managed-mode deployment template using the published `skywirex/gbrain:latest` image.
+- `Dockerfile` and `rootfs/` — s6-overlay image build, initialization scripts, and supervised services.
+- `entrypoint.sh` — retained as `/entrypoint.legacy.sh` for rollback.
+- `docker-compose.yml` — managed-mode deployment template using the published `skywirex/gbrain:s6` image.
 - `GBRAIN_VERSION` — upstream tag used by CI (`v0.60.809.0` currently).
 - `docs/` — deployment guide, brain Q&A (syncing and recovery), and glossary, in English (`docs/en/`) and Vietnamese (`docs/vi/`).
 
@@ -57,7 +58,7 @@ docker run --rm \
   docker-gbrain
 ```
 
-The server is available at `http://localhost:7333` and the MCP endpoint is normally `http://localhost:7333/mcp`.
+The server is available at `http://localhost:7333` and the MCP endpoint is normally `http://localhost:7333/mcp`. The image starts as root so s6 can supervise PID 1; `PUID` and `PGID` select the uid/gid used by gbrain services. Direct non-root container startup is unsupported.
 
 To inspect the running container:
 
@@ -90,7 +91,7 @@ Supported runtime variables:
 | `AUTOPILOT_ENABLED` | `false` | Set to `true` to install and start gbrain's autopilot daemon. An embedding key is required; chat phases also need OpenAI or Anthropic. |
 | `BRAIN_REMOTE` | — | Optional SSH remote for the brain repository. |
 | `GBRAIN_PUBLIC_URL` | — | Optional URL that clients actually call; passed as `gbrain serve --public-url` so the OAuth issuer matches. |
-| `GBRAIN_HOME` | — | Optional parent directory for gbrain state; config is stored under `$GBRAIN_HOME/.gbrain`. |
+| `GBRAIN_HOME` | `/home/gbrain` | Parent directory for gbrain state; config is stored under `$GBRAIN_HOME/.gbrain`. |
 
 `gbrain init` rewrites its config, so the entrypoint patches the selected embedding model and dimensions after initialization. Changing providers on an existing database requires re-embedding, for example:
 
@@ -106,22 +107,23 @@ For a private SSH remote, mount host keys read-only and set `BRAIN_REMOTE`:
 
 ```sh
 -e BRAIN_REMOTE='git@github.com:you/brain.git' \
--v "$HOME/.ssh:/root/.ssh:ro"
+-v "$HOME/.ssh:/home/gbrain/.ssh:ro"
 ```
 
-The entrypoint writes known hosts to `/tmp/known_hosts` because `/root/.ssh` is read-only. It configures `origin` and branch tracking when keys are present. Without keys, the repository remains local-only. Linux host key permissions work most reliably; Docker Desktop may expose permissions that SSH rejects.
+The s6 initialization stages mounted keys into `/home/gbrain/.ssh-runtime` and writes known hosts to `/tmp/known_hosts` because the key mount is read-only. It configures `origin` and branch tracking when keys are present. Without keys, the repository remains local-only. Linux host key permissions work most reliably; Docker Desktop may expose permissions that SSH rejects.
 
 ## Docker Compose
 
 The checked-in `docker-compose.yml` is a runnable managed-mode deployment template. It:
 
-- uses the published `skywirex/gbrain:latest` image rather than building this directory;
+- uses the published `skywirex/gbrain:s6` image rather than building this directory;
 - starts PostgreSQL `pgvector/pgvector:pg16` with database `gbrain`, user `gbrain`, and password `gbrain123`;
 - waits for the PostgreSQL health check before starting gbrain;
 - enables `GBRAIN_MODE=managed` and autopilot by default;
 - uses `SYNC_INTERVAL=600` seconds by default;
 - defaults `GBRAIN_REFRESH_UPSTREAM` to `true`, so a `gbrain sources refresh` fast-forwards the checkout to `origin` before each sync cycle (set it to `false` to disable);
-- bind-mounts `./state` at `/data`, `./brain` at `/data/brain`, `./.config` at `/root/.gbrain`, and `${HOME}/.ssh` read-only at `/root/.ssh`;
+- bind-mounts `./state` at `/data`, `./brain` at `/data/brain`, `./.config` at both `/home/gbrain/.gbrain` and the legacy `/root/.gbrain` path, and `${HOME}/.ssh` read-only at `/home/gbrain/.ssh`;
+- starts s6 as PID 1 and uses `PUID`/`PGID` for supervised gbrain processes; `/root` remains inaccessible to unrelated container users;
 - exposes port `7333` on all host interfaces; restrict it with a firewall or bind it to a private interface.
 
 Start it with:
@@ -133,25 +135,22 @@ docker compose up -d
 
 Optional values can be placed in a `.env` file, including `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANTHROPIC_API_KEY`, `SYNC_INTERVAL`, `EMBED_MAX_USD_PER_RUN`, `AUTOPILOT_ENABLED`, and `BRAIN_REMOTE`. The Compose database password is a development default; change it before using the stack outside a trusted environment.
 
-The Compose service uses the published image. To test changes to the local `Dockerfile` and `entrypoint.sh`, build the image and run it directly as shown above, or change the Compose service to use `build: .` and the local image deliberately.
+The Compose service uses the published image. To test local image changes, build `docker-gbrain-s6` and run it directly, or deliberately change the Compose service to `build: .` and use the local tag.
 
 ## Startup behavior
 
-`entrypoint.sh` performs the following:
+s6-overlay runs the following initialization and supervised services:
 
-1. Waits for `gbrain-postgres:5432`.
-2. Reports configured API keys and normalizes custom OpenAI/Anthropic base URLs.
-3. Detects an existing database by checking for the `pages` table.
-4. Runs `gbrain init` or migrations, then reapplies embedding and paid-run settings.
-5. Initializes `/data/brain` as Git and points the default database source to it.
-6. Runs either the classic auto-commit watcher or managed sync mode.
-7. Periodically syncs and embeds stale content when an embedding key is available.
-8. Starts one `gbrain jobs work` worker independently. When enabled, autopilot runs with `--no-worker` and only dispatches jobs to the queue.
-9. Runs `gbrain serve --http --port 7333 --bind 0.0.0.0` in the foreground.
+1. Waits for `gbrain-postgres:5432`, validates identity and runtime settings, and exports normalized environment values to s6 services.
+2. Detects an existing database by checking for the `pages` table, then runs `gbrain init` or migrations and reapplies embedding and paid-run settings.
+3. Initializes `/data/brain` as Git and points the default database source to it.
+4. Supervises the classic auto-commit watcher when applicable, the sync/embed loop, one independent `gbrain jobs work` worker, and the optional dispatch-only autopilot watchdog.
+5. Supervises `gbrain serve --http --port 7333 --bind 0.0.0.0`; an unexpected serve crash halts the container so the container restart policy can act.
 
 Initialization commands that are safe to repeat are intentionally tolerant of non-zero exits so an existing installation can restart.
 
 ## Security notes
 
 - The Compose example uses a development database password and publishes MCP on `0.0.0.0`; change both for anything beyond a trusted network.
+- The Compose template starts s6 as root and defaults gbrain services to `PUID=PGID=1000`; keep the root startup contract and set these values to match mounted file ownership.
 - Never commit API keys, SSH keys, `.config`, `brain`, or runtime state. These paths are ignored by `.gitignore`.
