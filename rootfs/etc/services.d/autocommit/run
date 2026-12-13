@@ -1,0 +1,12 @@
+#!/command/with-contenv sh
+. /etc/gbrain/lib.sh
+cd /app
+[ "${GBRAIN_MODE:-classic}" = classic ] || idle_forever
+if cd "$BRAIN_DIR" 2>/dev/null; then
+  git_status=''
+  if ! git_status=$(as_user git status --porcelain); then echo '[auto-commit] git status failed; will retry next cycle'
+  elif [ -n "$git_status" ]; then
+    as_user git add . && as_user git commit -m "auto: $(date '+%Y-%m-%d %H:%M:%S')" && echo '[auto-commit] changes committed' || echo '[auto-commit] commit failed; will retry next cycle'
+  fi
+fi
+exec sleep 30

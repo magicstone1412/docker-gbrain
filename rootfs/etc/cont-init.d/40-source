@@ -1,0 +1,15 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+CURRENT_LOCAL_PATH=$(as_user psql "$DATABASE_URL" -Atc "SELECT local_path FROM sources WHERE id = '$GBRAIN_SOURCE_ID';" 2>/dev/null || true)
+if [ "$GBRAIN_MODE" = managed ]; then
+  if [ -n "$CURRENT_LOCAL_PATH" ] && [ "$CURRENT_LOCAL_PATH" != "$BRAIN_DIR" ]; then echo "[error] managed mode: BRAIN_DIR=$BRAIN_DIR but sources.local_path=$CURRENT_LOCAL_PATH for source '$GBRAIN_SOURCE_ID'." >&2; exit 78; fi
+  [ -n "$CURRENT_LOCAL_PATH" ] && echo "Managed mode: source '$GBRAIN_SOURCE_ID' path verified ($CURRENT_LOCAL_PATH)" || echo "  [warn] managed source path could not be read"
+else
+  as_user psql "$DATABASE_URL" -c "UPDATE sources SET local_path = '$BRAIN_DIR' WHERE id = '$GBRAIN_SOURCE_ID' AND local_path IS DISTINCT FROM '$BRAIN_DIR';" 2>/dev/null || true
+fi
+echo "GBrain mode: $GBRAIN_MODE (brain: $BRAIN_DIR, source: $GBRAIN_SOURCE_ID)"
+REFRESH_ENABLED=false
+if [ "$GBRAIN_REFRESH_UPSTREAM" = true ] && [ "$GBRAIN_MODE" = managed ] && as_user git -C "$BRAIN_DIR" remote get-url origin >/dev/null 2>&1; then REFRESH_ENABLED=true; elif [ "$GBRAIN_REFRESH_UPSTREAM" = true ] && [ "$GBRAIN_MODE" != managed ]; then echo '  [warn] GBRAIN_REFRESH_UPSTREAM ignored in classic mode'; fi
+export_env REFRESH_ENABLED "$REFRESH_ENABLED"

@@ -1,0 +1,7 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+echo "Waiting for Postgres..."
+until nc -z gbrain-postgres 5432 2>/dev/null; do sleep 2; done
+echo "Postgres ready!"

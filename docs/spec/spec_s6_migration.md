@@ -1,7 +1,7 @@
 ---
 spec_version: 0.3.1
 date: 2026-12-05
-status: draft-untested        # chưa chạy thử với Docker/s6-overlay
+status: runtime-validated-with-open-items
 baseline:
   entrypoint_sh: 955 dòng, section 0 đến 11 (933 dòng gốc + start_job_worker và nhánh "autopilot không sống" đã sửa ngày 2026-12-05)
   dockerfile: base oven/bun:1.4.4, có util-linux, GBRAIN_HOME, Include ssh_config.d/50-gbrain.conf (dòng 52-53), không có procps/xz-utils
@@ -40,9 +40,9 @@ changes:
 
 # Chuyển entrypoint.sh của gbrain sang s6-overlay (services.d)
 
-> Trạng thái: **bản phác, chưa chạy thử.** Người viết không có Docker/s6-overlay trong môi trường soạn thảo.
+> Trạng thái: **đã kiểm thử runtime trên Docker/s6-overlay x86_64; một số acceptance case tùy chọn vẫn chưa chạy.**
 > Mọi chỗ ghi "VERIFY" là giả định về hành vi của s6-overlay v3 hoặc gbrain mà agent thực thi phải tự kiểm chứng bằng test thật.
-> Các khối `sh` trong tài liệu này đã được kiểm tra cú pháp (`sh -n`, `dash -n`). Phần logic thuần đã được chạy thử riêng lẻ ngoài s6, với đường dẫn tạm: máy trạng thái `read_state`/`write_state`, `env_is_set`, `autopilot_alive`, bộ đếm và quy đổi mã thoát của `serve/finish`, và `write_system_ssh_config` (kiểm bằng `ssh -G` với root). **Chưa** chạy gì trong container s6 thật.
+> Đã build và chạy trong container s6 thật trên Docker Engine 29.9.3, x86_64, s6-overlay v3.2.1.0. Runtime evidence cùng các acceptance case còn mở được ghi tại [acceptance-evidence-s6.md](acceptance-evidence-s6.md). SIGTERM tới PID serve được restart và giữ container sống; SIGKILL tới PID serve làm s6 dừng services, container thoát mã 0. Các đoạn logic/acceptance khác chưa liệt kê trong evidence vẫn chưa được xác minh.
 
 ## 1. Mục tiêu và phạm vi
 
@@ -504,7 +504,7 @@ echo "$code" > /run/s6-linux-init-container-results/exitcode   # VERIFY đườn
 exec /run/s6/basedir/bin/halt
 ```
 
-**Chặn triển khai cho đến khi xác minh trong container với phiên bản s6-overlay đã ghim:** ghi nhận argv thực tế của `finish` (exit code/signal và thứ tự), cùng policy `run`/`finish` quyết định restart. Không giả định `$1`/`$2` theo ví dụ. Thiết kế phải bảo đảm clean exit restart `serve`, crash halt container, và worker được restart; `finish` có thể chỉ điều khiển delay/status. Ghi bằng chứng test trước khi chấp nhận các script finish.
+**Đã xác minh trong container với s6-overlay v3.2.1.0:** `serve` chạy dưới uid đích; SIGTERM làm `serve` được restart trong khi container vẫn chạy; SIGKILL làm s6 dừng các service và container thoát. `finish` nhận mã thoát và signal theo thứ tự `$1=$code`, `$2=$signal`; script halt khi process kết thúc bất thường. Guard kiểm tra `s6-rc list` đã được bỏ vì nó khiến crash path thoát sớm và không halt container.
 
 ### 4.10 `sync-loop/run`
 
@@ -678,7 +678,7 @@ Người thực hiện chạy được Docker thì thực hiện tất cả; n�
 11. **Biến không đặt:** chạy với `VOYAGE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `BRAIN_REMOTE` đều không đặt: khởi động không dừng vì `parameter not set`; `EMBED_MAX_USD_PER_RUN=""` (rỗng) thì không có `--max-usd` và không đặt preapproval; không đặt biến thì mặc định 1.
 12. **Chuẩn hóa endpoint:** đặt `OPENAI_BASE_URL=https://example.com` (không có `/v1`): `cat /proc/<pid>/environ` của `serve`, của worker và của tiến trình sync đều thấy `.../v1`; file `~/.gbrain/env` cũng vậy.
 13. **Upgrade:** `docker exec gbrain gbrain upgrade --restart-only --dry-run --json` không có bước `refused` cho serve, worker và autopilot (nếu có, ghi lại bước nào và đã làm gì); `docker exec gbrain ps` chạy được (có `procps`).
-14. **serve/finish:** trước hết xác minh contract finish/restart của s6-overlay đã ghim, ghi lại argv finish và policy restart thực tế. Sau đó kiểm tra (a) SIGTERM đúng PID serve: clean exit được restart, container không thoát; (b) crash lặp theo ngưỡng thiết kế: container halt; (c) SIGKILL đúng PID serve: container thoát với mã quan sát được. Không chấp nhận dựa trên giả định `$1`/`$2`.
+14. **serve/finish:** đã xác minh trên s6-overlay v3.2.1.0: SIGTERM đúng PID serve làm service restart, container tiếp tục chạy; SIGKILL đúng PID serve làm container thoát mã 0. Lặp crash theo ngưỡng thiết kế chưa được kiểm thử.
 15. **Worker và watchdog:** `kill` tiến trình `gbrain jobs work`: s6 khởi động lại trong vài giây. `kill -9` daemon autopilot: worker vẫn chạy ngay lập tức và watchdog relaunch daemon với `--no-worker` sau tối đa khoảng 3 phút (interval 60 s), log có `[watchdog] autopilot is not running; restart 1/5`. Xác nhận process tree chỉ có một `gbrain jobs work`.
 16. **CRLF:** build với một script rootfs có `\r\n` (giả lập): container vẫn khởi động.
 17. **Mã thoát cont-init:** cho `./.config` không ghi được: log có hướng dẫn của `require_writable` và container thoát; ghi lại mã thoát thật (mục 5, điểm 4).

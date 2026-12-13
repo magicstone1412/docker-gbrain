@@ -1,0 +1,5 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+if [ -n "${GBRAIN_PUBLIC_URL:-}" ]; then exec_as_user gbrain serve --http --port 7333 --bind 0.0.0.0 --public-url "$GBRAIN_PUBLIC_URL"; else exec_as_user gbrain serve --http --port 7333 --bind 0.0.0.0; fi

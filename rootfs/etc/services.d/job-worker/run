@@ -1,0 +1,6 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+echo "[job-worker] starting jobs worker (autopilot state: $(read_state))"
+exec_as_user gbrain jobs work

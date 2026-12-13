@@ -1,0 +1,46 @@
+#!/command/with-contenv sh
+set -e
+. /etc/gbrain/lib.sh
+cd /app
+case "$(read_state)" in ready|running) ;; *) idle_forever ;; esac
+if [ "$(read_state)" = ready ]; then
+  if ! autopilot_alive; then launch_autopilot || write_state lost; fi
+  i=0; while [ "$i" -lt 6 ] && ! autopilot_alive; do sleep 5; i=$((i + 1)); done
+  if autopilot_alive; then
+    write_state running
+    echo "Autopilot status:"
+    as_user timeout 30 gbrain autopilot --status --json --brain host 2>&1 | sed 's/^/  /' || true
+  else
+    echo '  [warn] autopilot did not become live; watchdog will retry'
+    write_state lost
+  fi
+fi
+[ "${AUTOPILOT_WATCHDOG:-true}" = true ] || idle_forever
+interval="${AUTOPILOT_WATCHDOG_INTERVAL:-60}"; max="${AUTOPILOT_WATCHDOG_MAX_RESTARTS:-5}"
+is_uint "$interval" && [ "$interval" -gt 0 ] && is_uint "$max" && [ "$max" -gt 0 ] || idle_forever
+fails=0; attempts=0; uptime=0
+while :; do
+  sleep "$interval"
+  if autopilot_alive; then
+    fails=0; uptime=$((uptime + interval))
+    [ "$uptime" -lt 300 ] || attempts=0
+    continue
+  fi
+  uptime=0
+  fails=$((fails + 1)); [ "$fails" -ge 2 ] || continue
+  [ "$attempts" -lt "$max" ] || { echo '[watchdog] autopilot remains down; worker continues'; write_state lost; idle_forever; }
+  attempts=$((attempts + 1)); fails=0; echo "[watchdog] autopilot is not running; launch attempt $attempts/$max"
+  clear_dead_autopilot_lock || true
+  if launch_autopilot; then
+    i=0; while [ "$i" -lt 6 ] && ! autopilot_alive; do sleep 5; i=$((i + 1)); done
+    if autopilot_alive; then
+      uptime=0
+      write_state running
+      echo "[watchdog] autopilot launch attempt $attempts/$max confirmed live"; fails=0
+    else
+      echo "[watchdog] autopilot launch attempt $attempts/$max failed to become live"; fails=1
+    fi
+  else
+    echo "[watchdog] autopilot launch attempt $attempts/$max failed"; fails=1
+  fi
+done
