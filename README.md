@@ -10,7 +10,7 @@ This repository contains the image build and the s6-overlay runtime. The checked
 - `Dockerfile` and `rootfs/` — s6-overlay image build, initialization scripts, and supervised services.
 - `entrypoint.sh` — retained as `/entrypoint.legacy.sh` for rollback.
 - `docker-compose.yml` — managed-mode deployment template using the published `skywirex/gbrain:s6` image.
-- `GBRAIN_VERSION` — upstream tag used by CI (`v0.60.809.0` currently).
+- `GBRAIN_VERSION` — upstream tag used by CI (`v0.60.841.0` currently).
 - `docs/` — deployment guide, brain Q&A (syncing and recovery), and glossary, in English (`docs/en/`) and Vietnamese (`docs/vi/`).
 
 ## Documentation
@@ -38,7 +38,7 @@ docker build -t docker-gbrain .
 Build a specific upstream tag:
 
 ```sh
-docker build --build-arg GBRAIN_TAG=v0.60.809.0 -t docker-gbrain .
+docker build --build-arg GBRAIN_TAG=v0.60.841.0 -t docker-gbrain .
 ```
 
 For reproducible CI builds, change `GBRAIN_VERSION`. The GitHub Actions workflow builds and publishes `linux/amd64` and `linux/arm64` images to GHCR and Docker Hub.
