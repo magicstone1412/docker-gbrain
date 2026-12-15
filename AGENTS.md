@@ -7,7 +7,7 @@ This repository is a Docker wrapper around upstream [`garrytan/gbrain`](https://
 ## Files and current state
 
 - `Dockerfile` builds gbrain from an upstream tag and installs the runtime dependencies.
-- `GBRAIN_VERSION` is the CI pin (`v0.60.841.0` currently).
+- `GBRAIN_VERSION` is the CI pin (`v0.60.851.0` currently).
 - `Dockerfile` builds the s6-overlay image; `rootfs/` contains its init and supervised service scripts.
 - `entrypoint.sh` is retained inside the image as `/entrypoint.legacy.sh` for rollback.
 - `docker-compose.yml` is a managed-mode deployment template: it references the published image `skywirex/gbrain:s6`, starts its own healthy `pgvector/pgvector:pg16` database, and bind-mounts local state, brain, gbrain config, and SSH keys.
