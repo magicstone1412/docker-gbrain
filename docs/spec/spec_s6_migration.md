@@ -1,5 +1,5 @@
 ---
-spec_version: 0.3.1
+spec_version: 0.3.2
 date: 2026-12-05
 status: runtime-validated-with-open-items
 baseline:
@@ -7,6 +7,9 @@ baseline:
   dockerfile: base oven/bun:1.4.4, có util-linux, GBRAIN_HOME, Include ssh_config.d/50-gbrain.conf (dòng 52-53), không có procps/xz-utils
   compose: PUID/PGID mặc định 1000, init:true, mount ./.config tại /home/gbrain/.gbrain và /root/.gbrain, GBRAIN_MODE=managed
 changes:
+  - version: 0.3.2
+    items:
+      - thêm bất biến 16 (một full persistence consumer trên host, upstream #6317): job-worker/run sleep GBRAIN_JOB_WORKER_START_DELAY (mặc định 5 s) trước khi exec để serve đăng ký heartbeat trước; tài liệu hóa hai_consumers_on_host, persistence.single_consumer và cách restart riêng job-worker; thêm tiêu chí nghiệm thu 21
   - version: 0.3.1
     items:
       - bất biến 10 và nghiệm thu lock chuyển thành gate có phê duyệt bảo mật rõ ràng trước khi bật `chmod o+x /root`
@@ -18,7 +21,7 @@ changes:
       - "set -eu" bỏ khỏi code port từ entrypoint; chỉ dùng "set -e" (bất biến 12)
       - thêm 15-env (chuẩn hóa ANTHROPIC_BASE_URL/OPENAI_BASE_URL và export_env) (bất biến 13)
       - thêm autopilot-watchdog; job-worker luôn chạy độc lập và autopilot luôn dispatch-only với `--no-worker`
-      - gbrain upgrade --restart-only: đặt self_upgrade.{worker,serve,autopilot}_launcher=external sau mỗi lần init (bất biến 16)
+      - gbrain upgrade --restart-only: đặt self_upgrade.{worker,serve,autopilot}_launcher=external sau mỗi lần init (bất biến 17)
       - serve/finish chỉ halt khi serve crash, không halt khi dừng sạch (để upgrade restart serve không làm sập container)
       - cấu hình ssh hệ thống do 35-ssh ghi (root) sau khi biết key nào đã copy được, thay vì 00-identity
       - 00-identity thêm entry /etc/passwd cho PUID chưa có; mọi script cd /app
@@ -266,7 +269,7 @@ else
   export_env EMBED_CAP_ARGS ""
 fi
 
-# Để `gbrain upgrade --restart-only` chạy được (bất biến 16). Phải đặt lại mỗi lần start vì init ghi đè config.json.
+# Để `gbrain upgrade --restart-only` chạy được (bất biến 17). Phải đặt lại mỗi lần start vì init ghi đè config.json.
 for key in worker_launcher serve_launcher autopilot_launcher; do
   as_user gbrain config set "self_upgrade.$key" external \
     && echo "  self_upgrade.$key=external" \
@@ -454,6 +457,8 @@ exit 0
 
 Không có worker con của autopilot trong topology này: s6 luôn giám sát và khởi động lại `job-worker` nếu `gbrain jobs work` thoát. Autopilot chỉ dispatch job vào queue; nếu daemon chết, watchdog khởi động lại daemon, còn worker vẫn tiếp tục chạy.
 
+`job-worker/run` có `sleep "${GBRAIN_JOB_WORKER_START_DELAY:-5}"` trước `exec` (bất biến 16): `gbrain serve` luôn giữ consumer `full` của host, còn `gbrain jobs work` phải probe `persistence_consumers` để defer waiter-only. Hai service start cùng lúc trong s6 bring-up nên nếu `jobs` probe trước khi `serve` kịp ghi heartbeat row, nó giữ consumer `full` riêng và doctor báo `two_consumers_on_host` cho tới khi process đó exit. Delay ngắn này chỉ làm chậm worker lần đầu; s6 restart sau đó cũng qua cùng script nên vẫn an toàn.
+
 ### 4.9 `serve`
 
 `services.d/serve/run`:
@@ -604,8 +609,9 @@ exec sleep 30
 13. **Biến đã chuẩn hóa phải sang được mọi tiến trình.** `ANTHROPIC_BASE_URL` và `OPENAI_BASE_URL` đã thêm `/v1` (gbrain #1250: host trần bị HTTP 404) phải được `export_env` ở `15-env`; file mirror `~/.gbrain/env` ở `50-autopilot-install` phải dùng giá trị đã chuẩn hóa.
 14. `EMBED_MAX_USD_PER_RUN`: không đặt nghĩa là 1, đặt rỗng nghĩa là tắt preapproval và `--max-usd`. Phân biệt bằng `env_is_set`, không dùng `${VAR-1}` trong script chạy dưới `with-contenv`.
 15. **Container không bao giờ được ở trạng thái không có worker.** `job-worker` khởi động độc lập ngay từ đầu, không phụ thuộc trạng thái hoặc PID của autopilot. Autopilot chỉ chạy dispatch-only với `--no-worker`; không được xuất hiện worker con thứ hai.
-16. **`gbrain upgrade --restart-only` phải chạy được.** s6 giám sát worker và serve nhưng gbrain không biết điều đó, nên nó từ chối (`restart_refused`) nếu không khai báo launcher ngoài. `20-brain-init` đặt `self_upgrade.worker_launcher`, `serve_launcher` và `autopilot_launcher` bằng `external` ở mỗi lần start, sau `gbrain init`. Không dùng `gbrain jobs supervisor`; worker là longrun foreground của s6.
-17. Mọi script cd `/app` (cwd mặc định của s6 là thư mục service hoặc `/`, khác `WORKDIR /app` của entrypoint).
+16. **Một full persistence consumer trên mỗi host (upstream #6317).** `gbrain serve` luôn giữ consumer `full`; `jobs`/`autopilot`/`sync`/`mcp` phải defer (waiter-only) khi heartbeat row của serve đã đăng ký. Khi s6 bring-up, `serve` và `job-worker` start trong cùng một heartbeat window nên có thể **cả hai cùng full** → doctor báo `two_consumers_on_host` dai dẳng (consumer start full không tự demote). Vì vậy `job-worker/run` phải `sleep` ngắn trước khi `exec gbrain jobs work` để serve kịp đăng ký `persistence_consumers` row; giá trị mặc định 5 s, override qua `GBRAIN_JOB_WORKER_START_DELAY`. Nếu vẫn thấy overlap sau khi đã delay, kiểm tra `persistence.single_consumer` (mặc định on; `gbrain config set persistence.single_consumer false` hoặc `GBRAIN_SINGLE_CONSUMER=0` tắt cơ chế defer) và restart riêng `job-worker` (`s6-svc -r /run/service/job-worker`) — restart cả container sẽ lặp lại race vì serve và jobs lại cùng start.
+17. **`gbrain upgrade --restart-only` phải chạy được.** s6 giám sát worker và serve nhưng gbrain không biết điều đó, nên nó từ chối (`restart_refused`) nếu không khai báo launcher ngoài. `20-brain-init` đặt `self_upgrade.worker_launcher`, `serve_launcher` và `autopilot_launcher` bằng `external` ở mỗi lần start, sau `gbrain init`. Không dùng `gbrain jobs supervisor`; worker là longrun foreground của s6.
+18. Mọi script cd `/app` (cwd mặc định của s6 là thư mục service hoặc `/`, khác `WORKDIR /app` của entrypoint).
 
 ## 7. Thay đổi ở Dockerfile và compose
 
@@ -685,3 +691,4 @@ Người thực hiện chạy được Docker thì thực hiện tất cả; n�
 18. **Daemon sống qua khởi động:** sau 60 s, `autopilot_alive` đúng (tức `autopilot.pid` trỏ tới process sống) và `gbrain autopilot --status --json` không báo stale.
 19. **Thứ tự khởi động:** `serve` nhận kết nối trước khi `autopilot-watchdog` xác nhận daemon (nhanh hơn entrypoint cũ, xem D5); ghi lại thời gian từ `docker compose up` đến `/health` OK.
 20. **Hành vi quản trị:** `gbrain sources writer status` cho `git_durability` không đổi trước/sau khi chạy (bất biến 8); không có lệnh `gbrain jobs supervisor` nào trong log hoặc tiến trình; process autopilot có cờ `--no-worker`.
+21. **Một full consumer:** sau khi `docker compose up`, chờ ~30 s rồi `gbrain sources writer status --brain host --json` → `host.consumers` chỉ có `serve` ở `mode: "full"`, `jobs` ở `waiter_only` (hoặc đã promote hợp lệ); `gbrain doctor --only two_consumers_on_host` không còn cảnh báo. Restart riêng `job-worker` (`s6-svc -r /run/service/job-worker`) rồi kiểm tra lại cùng điều kiện.

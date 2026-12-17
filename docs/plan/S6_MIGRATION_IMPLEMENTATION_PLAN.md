@@ -268,6 +268,8 @@ Run only in classic mode, as target uid. Preserve the legacy 30-second auto-comm
 
 Run exactly one `gbrain jobs work` process as the target uid, with `exec` so s6 can supervise it directly. It is always enabled and independent of autopilot. A worker failure may restart the worker but must not halt the container.
 
+Add `sleep "${GBRAIN_JOB_WORKER_START_DELAY:-5}"` before the `exec` so `serve` registers its `persistence_consumers` heartbeat row first; otherwise `jobs` and `serve` start within one heartbeat window, both run a full persistence consumer, and `gbrain doctor` warns `two_consumers_on_host` until the worker exits. Document the env override and the manual recovery (`s6-svc -r /run/service/job-worker`, then verify `host.consumers[].mode` becomes `waiter_only`) in `README.md` and `AGENTS.md` if the delay is kept.
+
 ## Phase 6: Update the Image and Compose Configuration
 
 ### Dockerfile
