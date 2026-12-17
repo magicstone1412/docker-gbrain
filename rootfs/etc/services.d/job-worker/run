@@ -3,4 +3,5 @@ set -e
 . /etc/gbrain/lib.sh
 cd /app
 echo "[job-worker] starting jobs worker (autopilot state: $(read_state))"
+sleep "${GBRAIN_JOB_WORKER_START_DELAY:-5}"
 exec_as_user gbrain jobs work

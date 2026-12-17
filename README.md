@@ -88,6 +88,7 @@ Supported runtime variables:
 | `EMBED_MAX_USD_PER_RUN` | `1` | Per-run cap passed to background embedding. Set empty to disable the cap. |
 | `GBRAIN_MODE` | `classic` | `classic` uses the Git auto-commit/sync flow; `managed` uses `gbrain sync --source default --no-pull` and disables the auto-commit watcher. |
 | `GBRAIN_REFRESH_UPSTREAM` | `false` | Managed mode only: runs `gbrain sources refresh <source>` (fast-forward to origin) before each sync cycle, so commits pushed to the remote from another machine reach this checkout. Ignored without an `origin` remote; a refused or failed refresh never stops the sync. |
+| `GBRAIN_JOB_WORKER_START_DELAY` | `5` | Seconds to wait before starting the independent jobs worker. This lets `serve` register its `persistence_consumers` heartbeat first, avoiding a transient `two_consumers_on_host` warning from `gbrain doctor`. |
 | `AUTOPILOT_ENABLED` | `false` | Set to `true` to install and start gbrain's autopilot daemon. An embedding key is required; chat phases also need OpenAI or Anthropic. |
 | `BRAIN_REMOTE` | — | Optional SSH remote for the brain repository. |
 | `GBRAIN_PUBLIC_URL` | — | Optional URL that clients actually call; passed as `gbrain serve --public-url` so the OAuth issuer matches. |
@@ -148,6 +149,13 @@ s6-overlay runs the following initialization and supervised services:
 5. Supervises `gbrain serve --http --port 7333 --bind 0.0.0.0`; an unexpected serve crash halts the container. Compose uses `restart: unless-stopped`; do not rely on `on-failure` because the s6 halt exit status may be zero.
 
 Initialization commands that are safe to repeat are intentionally tolerant of non-zero exits so an existing installation can restart.
+
+If `gbrain doctor` reports `two_consumers_on_host`, restart the worker after `serve` is healthy, then confirm its consumer mode is `waiter_only`:
+
+```sh
+docker exec gbrain s6-svc -r /run/service/job-worker
+docker exec gbrain gbrain doctor --json
+```
 
 ## Security notes
 
