@@ -7,7 +7,7 @@ This repository is a Docker wrapper around upstream [`garrytan/gbrain`](https://
 ## Files and current state
 
 - `Dockerfile` builds gbrain from an upstream tag and installs the runtime dependencies.
-- `GBRAIN_VERSION` is the CI pin (`v0.60.851.0` currently).
+- `GBRAIN_VERSION` is the upstream tag pinned by CI; see the file for the current value.
 - `Dockerfile` builds the s6-overlay image; `rootfs/` contains its init and supervised service scripts.
 - `entrypoint.sh` is retained inside the image as `/entrypoint.legacy.sh` for rollback.
 - `docker-compose.yml` is a managed-mode deployment template: it references the published image `skywirex/gbrain:s6`, starts its own healthy `pgvector/pgvector:pg16` database, and bind-mounts local state, brain, gbrain config, and SSH keys.
@@ -65,6 +65,6 @@ git status --short
 1. Read the relevant shell, Docker, Compose, and workflow files before editing.
 2. Preserve the existing runtime contract unless the task explicitly changes it.
 3. Keep Docker validation container-oriented; there is no local application source to test.
-4. If changing a runtime variable, startup step, mount, image tag, or CI pin, update `README.md` and this file in the same change.
+4. If changing a runtime variable, startup step, mount, or image tag, update `README.md` and this file in the same change. For CI-pin-only bumps, update `GBRAIN_VERSION` and the documented version references, but do not change `AGENTS.md` unless the runtime contract changes. Refer to `GBRAIN_VERSION` here instead of duplicating its value.
 5. If adding a deployment entrypoint or changing Compose to build locally, verify the referenced files actually exist and document the resulting startup path.
 6. Keep changes minimal; do not add abstractions or dependencies for documentation/configuration-only work.
