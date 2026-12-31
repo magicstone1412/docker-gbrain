@@ -207,7 +207,7 @@ The proposed shared-skill resource and publication-gate behavior is described in
 
 ## 10. Relationship to the Plan
 
-`PI_GBRAIN_SHARED_SKILLS_PLAN.md` describes the intended architecture and implementation work breakdown. This SPEC defines the behavior and acceptance contract. The plan MUST be updated after the verification gates are resolved so it names the selected seed policy, compatible layout, supported GBrain commands, and tested Pi access flow.
+`pi_gbrain_shared_skills_plan.md` describes the intended architecture and implementation work breakdown. This SPEC defines the behavior and acceptance contract. The plan MUST be updated after the verification gates are resolved so it names the selected seed policy, compatible layout, supported GBrain commands, and tested Pi access flow.
 
 ## 11. Change History
 
