@@ -8,6 +8,16 @@ This note covers operating `/data/brain` when it is stored in Git and another ma
 
 Start with the upstream recommended brain schema: [GBRAIN_RECOMMENDED_SCHEMA.md](https://github.com/garrytan/gbrain/blob/master/docs/GBRAIN_RECOMMENDED_SCHEMA.md). It describes the files and page conventions a brain repository should follow, so use it as the template when setting up `/data/brain` for the first time.
 
+## Fresh initialization and startup failures
+
+For a fresh database, mount an **empty** `/data/brain` (including no `.git` directory). Startup runs `gbrain init --content-root /data/brain` before creating the Git repository. It does not delete or adopt existing files; a populated directory needs an explicit upstream adoption or source registration workflow, which has not yet been verified here.
+
+If fresh initialization fails, inspect `docker compose logs gbrain`, the database, configuration and brain directory. Startup leaves `$GBRAIN_HOME/.gbrain/.wrapper-init-pending` and blocks subsequent starts, including when a partial schema exists. Back up persistent data and resolve the cause and any partial initialization before removing the marker; delete data only in a disposable environment.
+
+For an existing database, both classic and managed modes stop if the recorded nonempty source path differs from `BRAIN_DIR`. Startup does not rewrite it. Restore the intended mount/path or use a verified upstream migration procedure; back up the database and brain first.
+
+These behaviors require an image containing the wrapper changes; Compose uses the published image, which must be rebuilt and published or replaced with an intentionally built local image.
+
 ## Operating principles
 
 - A commit pushed from another machine does **not automatically appear** in the brain host's checkout in managed mode.
@@ -381,8 +391,8 @@ Also, **only what was actually pushed is recoverable.** Untracked files: if the 
 ### 3. Recovery procedure (fresh environment, only GitHub left)
 
 1. Rebuild the wrapper directory: compose, `.env` (new keys), and **empty** `./.config` and `./state`.
-2. Clone the repository: `git clone git@github.com:magicstone1412/brain.git brain`. Check `git -C brain ls-files | grep -i gbrain-owner` to make sure no old stamp files were committed.
-3. **Start with `GBRAIN_MODE=classic`.** A brain freshly cloned from Git is not yet claimed, so managed mode is not usable yet. The entrypoint will run `gbrain init` on first start (creates the schema), set `local_path`, and the sync loop will import all pages.
+2. Clone the repository into a **separate** directory for inspection and backup. Check `git -C <clone> ls-files | grep -i gbrain-owner` for committed old stamp files. Do not place this clone at `./brain` before fresh initialization: its `.git` directory makes the content root nonempty.
+3. The previous clone-and-start procedure is incompatible with fresh initialization. A supported procedure to import or adopt the existing Git content into a fresh brain has not yet been verified for this wrapper; stop and validate the version-specific upstream workflow in a disposable environment before restoring production data.
 4. If you want to be proactive: inside the container run `gbrain sync --repo /data/brain`, then `gbrain extract all` (rebuild links, timelines, facts, takes), then `gbrain embed --stale` (preview with `--dry-run` first because it costs money).
 5. Verify: compare `gbrain stats` against the baseline numbers you saved (821 pages, 3843 chunks, 755 links, 148 tags, 118 timeline; the page count may differ slightly because the old DB still had soft-deleted pages), then `gbrain doctor`.
 
@@ -394,13 +404,13 @@ Also, **only what was actually pushed is recoverable.** Untracked files: if the 
 4. **Claim + activate again** following `gbrain-managed-migration-plan.md` (phases 2 through 4, skipping the old backup parts), then enable `git-durability` immediately. This time it is easier because the brain is new and clean.
 5. Clean up test data and verify that `ls-remote` matches HEAD.
 
-A variant: if you lost only the database but still have `./brain`, `./state`, and `./.config`, do not reuse a checkout that already carries a stamp and reservation, because they reference a brain id that no longer exists in the database. I have not verified how gbrain handles that. The safest option is a fresh clone from GitHub as above.
+A variant: if you lost only the database but still have `./brain`, `./state`, and `./.config`, do not reuse a checkout that already carries a stamp and reservation, because they reference a brain id that no longer exists in the database. I have not verified how gbrain handles that. Keep backups and validate a version-specific recovery procedure in a disposable environment before proceeding.
 
 ### 5. Prepare in advance so recovery actually works
 
 1. **Verify GitHub is always up to date:** enable durability, run `gbrain backup check`, and periodically compare `git rev-parse HEAD` against `git ls-remote origin master`.
 2. **`pg_dump` regularly to another machine** (object storage or another machine, encrypted). The DB-only items in the table above can only be saved this way.
-3. **Rehearse recovery** in a separate compose project: different project name, its own Postgres and `./brain`, no published port 7333, no `BRAIN_REMOTE`, `AUTOPILOT_ENABLED=false`, no embed key (the entrypoint will run `--no-embedding`, costing nothing). Important: set `git remote set-url --push origin no_push` in the rehearsal checkout so it can never push to the real GitHub. Compare `gbrain stats` after `sync` and `extract all` against the baseline. Do this once a quarter.
+3. **Once an import/adoption procedure is verified, rehearse recovery** in a separate compose project: different project name, its own Postgres and `./brain`, no published port 7333, no `BRAIN_REMOTE`, `AUTOPILOT_ENABLED=false`, no embed key (the entrypoint will run `--no-embedding`, costing nothing). Important: set `git remote set-url --push origin no_push` in the rehearsal checkout so it can never push to the real GitHub. Compare `gbrain stats` after `sync` and `extract all` against the baseline. Do this once a quarter.
 
 ## Upstream references for troubleshooting
 
