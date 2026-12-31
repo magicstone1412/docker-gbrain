@@ -18,6 +18,30 @@ For an existing database, both classic and managed modes stop if the recorded no
 
 These behaviors require an image containing the wrapper changes; Compose uses the published image, which must be rebuilt and published or replaced with an intentionally built local image.
 
+## Enable or disable shared skills over MCP
+
+Once the `gbrain` container is running, enable GBrain's shared-skills setting:
+
+```sh
+docker exec gbrain gbrain config set mcp.publish_skills true
+```
+
+Check the setting:
+
+```sh
+docker exec gbrain gbrain config get mcp.publish_skills
+```
+
+To disable it:
+
+```sh
+docker exec gbrain gbrain config set mcp.publish_skills false
+```
+
+The current Compose configuration bind-mounts `./.config` for GBrain configuration, so the setting normally persists across restarts. However, `gbrain init` can rewrite configuration; check the setting again after initialization or other configuration rewrites.
+
+Enabling this setting does not itself grant client access or publish skill content. Access also depends on source policy, publication state, the MCP surface and client permissions; grant only the permissions needed. Remote and Pi access have not been verified end-to-end in this repository.
+
 ## Operating principles
 
 - A commit pushed from another machine does **not automatically appear** in the brain host's checkout in managed mode.

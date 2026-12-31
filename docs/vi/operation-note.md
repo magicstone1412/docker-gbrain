@@ -18,6 +18,30 @@ Với database đã có, cả classic và managed đều dừng nếu source pat
 
 Các hành vi này cần image chứa thay đổi wrapper; Compose dùng image đã publish, vì vậy cần build và publish lại hoặc chủ động dùng image build local.
 
+## Bật hoặc tắt chia sẻ skill qua MCP
+
+Khi container `gbrain` đã chạy, bật cấu hình chia sẻ skill của GBrain:
+
+```sh
+docker exec gbrain gbrain config set mcp.publish_skills true
+```
+
+Kiểm tra lại:
+
+```sh
+docker exec gbrain gbrain config get mcp.publish_skills
+```
+
+Để tắt:
+
+```sh
+docker exec gbrain gbrain config set mcp.publish_skills false
+```
+
+Compose hiện tại bind-mount `./.config` để lưu cấu hình GBrain, nên thông thường không cần đặt lại sau mỗi lần khởi động. Tuy nhiên, `gbrain init` có thể ghi lại cấu hình: hãy kiểm tra lại sau khi khởi tạo hoặc thực hiện thao tác ghi lại cấu hình.
+
+Bật cấu hình này không tự cấp quyền cho client hay tự publish nội dung skill. Việc truy cập còn phụ thuộc vào policy của source, trạng thái publish, MCP surface và quyền của client; chỉ cấp quyền cần thiết. Quy trình truy cập từ xa và Pi chưa được kiểm chứng end-to-end trong repository này.
+
 ## Nguyên tắc vận hành
 
 - Một commit được push từ máy khác **không tự động xuất hiện** trong checkout của brain host ở managed mode.
