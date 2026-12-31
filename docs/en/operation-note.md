@@ -42,6 +42,59 @@ The current Compose configuration bind-mounts `./.config` for GBrain configurati
 
 Enabling this setting does not itself grant client access or publish skill content. Access also depends on source policy, publication state, the MCP surface and client permissions; grant only the permissions needed. Remote and Pi access have not been verified end-to-end in this repository.
 
+## Enable the shared-skills catalog
+
+`mcp.publish_skills` is only the outer gate. Populating `gbrain://skills` (or the `list_skills`/`get_skill` MCP tools) requires the source-scoped shared-skills catalog introduced upstream in v0.53.0. The three layers are independent:
+
+1. **Publication gate** — `mcp.publish_skills` (above). Controls whether skills can be published over remote MCP at all.
+2. **Source adoption** — `config.shared_skills` per source. A source opts out by default until enabled:
+
+   ```sh
+   docker exec gbrain gbrain sources shared-skills default status --json
+   docker exec gbrain gbrain sources shared-skills default on
+   ```
+
+   `conversations` (the DB-only archive) should stay off; it is not a skill-delivery path.
+
+3. **Source policy + content** — the catalog is empty until skills are actually published into the source's content root (`/data/brain/skillpack.json` plus `/data/brain/skills/<name>/SKILL.md`) through `import_skill_proposal` or `put_skill`, and an owner-approved `set_skill_policy` exists for the classes/audiences you intend to share. Filesystem edits alone are proposals, not published revisions.
+
+### One-time migration (writer protocol floor 2)
+
+Enabling adoption for a source that already has a canonical root leaves the migration at `writer_not_quiesced` until the shared-skill writer protocol is activated. This is a one-time, host-side step:
+
+```sh
+# 1. Inspect what is pending
+docker exec gbrain gbrain apply-migrations --migration 0.53.0 --dry-run --json
+
+# 2. Quiesce writers. --confirm-quiesced is YOUR attestation that every
+#    writer (serve, sync, autopilot, job worker, direct filesystem writers)
+#    is stopped — gbrain does not isolate them for you.
+docker compose stop gbrain          # stop the whole service; it owns all writers
+
+docker exec gbrain gbrain sources writer status --json   # take fresh admin_state
+docker exec gbrain gbrain sources writer activate --shared-skills \
+  --confirm-quiesced --dry-run --json
+# review, then apply with the fresh admin_state:
+docker exec gbrain gbrain sources writer activate --shared-skills \
+  --confirm-quiesced --admin-intent writer_activate \
+  --expected-state "<admin_state>" --json
+
+# 3. Finish the migration and restart
+docker exec gbrain gbrain apply-migrations --migration 0.53.0 --yes
+docker compose up -d gbrain
+```
+
+The binding/claim for `default` → `/data/brain` usually already exists (it is created during managed-mode onboarding); check `sources writer status --json` `bindings` before attempting a `writer claim`. Do not downgrade the binary or disable the writer floor to undo activation — rollback means publishing a prior revision as a new revision.
+
+### Publish skills after the catalog exists
+
+- Validate a folder first: `gbrain skills check <folder> --target local --json`.
+- Publish via `gbrain call --source default import_skill_proposal '<json>'` (requires `skill_editor`/`skill_publisher` scope on the token; the pi token is read-only and cannot publish).
+- If no policy exists yet, an owner runs `set_skill_policy` (minimum prose-only example: `classes:["prose"]`, `audiences:["readers"]`, `allow_follow:true`, `expected_policy_epoch:null`).
+- Clients then read `gbrain://skills` (schema_version 2) or call `list_skills`; both return the same authorized catalog.
+
+This end-to-end flow has been exercised manually on the deployment host but is not yet covered by an automated check in this repository.
+
 ## Operating principles
 
 - A commit pushed from another machine does **not automatically appear** in the brain host's checkout in managed mode.

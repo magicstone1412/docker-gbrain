@@ -156,9 +156,11 @@ If `gbrain doctor` reports `two_consumers_on_host` after startup, first verify t
 
 ```sh
 docker exec gbrain gbrain sources writer status --json
-docker exec gbrain s6-svc -r /run/service/job-worker
+docker exec gbrain /package/admin/s6/command/s6-svc -r /run/service/job-worker
 docker exec gbrain gbrain sources writer status --json
 ```
+
+(`s6-svc` is not on the `docker exec` PATH; use the absolute path shown. For other service control — including quiescing all writers before `gbrain sources writer activate` — see invariant 19 in `docs/spec/spec_s6_migration.md`.)
 
 The relevant value should be `host.consumers[].mode: waiter_only`. Set `GBRAIN_JOB_WORKER_START_DELAY` to a positive integer number of seconds; an invalid value can cause the worker's `sleep` command to fail.
 

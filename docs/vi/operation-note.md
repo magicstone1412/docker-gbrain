@@ -42,6 +42,59 @@ Compose hiện tại bind-mount `./.config` để lưu cấu hình GBrain, nên 
 
 Bật cấu hình này không tự cấp quyền cho client hay tự publish nội dung skill. Việc truy cập còn phụ thuộc vào policy của source, trạng thái publish, MCP surface và quyền của client; chỉ cấp quyền cần thiết. Quy trình truy cập từ xa và Pi chưa được kiểm chứng end-to-end trong repository này.
 
+## Bật catalog shared-skills
+
+`mcp.publish_skills` chỉ là cổng ngoài. Để `gbrain://skills` (hoặc các tool `list_skills`/`get_skill` qua MCP) có nội dung, cần catalog shared-skills theo source mà upstream giới thiệu từ v0.53.0. Ba lớp độc lập nhau:
+
+1. **Publication gate** — `mcp.publish_skills` (mục trên). Quyết định skill có được publish qua remote MCP hay không.
+2. **Source adoption** — `config.shared_skills` theo từng source. Source mặc định opt-out cho tới khi bật:
+
+   ```sh
+   docker exec gbrain gbrain sources shared-skills default status --json
+   docker exec gbrain gbrain sources shared-skills default on
+   ```
+
+   `conversations` (archive chỉ-DB) nên giữ off; nó không phải đường phân phối skill.
+
+3. **Source policy + nội dung** — catalog rỗng cho tới khi skill thực sự được publish vào content root của source (`/data/brain/skillpack.json` cùng `/data/brain/skills/<name>/SKILL.md`) qua `import_skill_proposal` hoặc `put_skill`, và owner đã duyệt `set_skill_policy` cho classes/audiences định chia sẻ. Sửa file trực tiếp chỉ là proposal, chưa phải revision đã publish.
+
+### Migration một lần (writer protocol floor 2)
+
+Bật adoption cho source đã có canonical root sẽ khiến migration dừng ở `writer_not_quiesced` cho tới khi shared-skill writer protocol được activate. Đây là bước một lần trên brain host:
+
+```sh
+# 1. Xem migration đang chờ gì
+docker exec gbrain gbrain apply-migrations --migration 0.53.0 --dry-run --json
+
+# 2. Quiesce writer. --confirm-quiesced là xác nhận CỦA BẠN rằng mọi writer
+#    (serve, sync, autopilot, job worker, writer filesystem trực tiếp) đã dừng —
+#    gbrain không tự isolate chúng.
+docker compose stop gbrain          # dừng cả service; nó sở hữu mọi writer
+
+docker exec gbrain gbrain sources writer status --json   # lấy admin_state mới
+docker exec gbrain gbrain sources writer activate --shared-skills \
+  --confirm-quiesced --dry-run --json
+# review xong, apply với admin_state mới:
+docker exec gbrain gbrain sources writer activate --shared-skills \
+  --confirm-quiesced --admin-intent writer_activate \
+  --expected-state "<admin_state>" --json
+
+# 3. Hoàn tất migration rồi khởi động lại
+docker exec gbrain gbrain apply-migrations --migration 0.53.0 --yes
+docker compose up -d gbrain
+```
+
+Binding/claim của `default` → `/data/brain` thường đã tồn tại (được tạo trong managed-mode onboarding); kiểm tra `bindings` trong `sources writer status --json` trước khi chạy `writer claim`. Không downgrade binary hay tắt writer floor để undo activation — rollback là publish revision cũ dưới dạng revision mới.
+
+### Publish skill sau khi catalog đã có
+
+- Validate thư mục trước: `gbrain skills check <folder> --target local --json`.
+- Publish qua `gbrain call --source default import_skill_proposal '<json>'` (cần scope `skill_editor`/`skill_publisher` trên token; token của pi là read-only, không publish được).
+- Nếu source chưa có policy, owner chạy `set_skill_policy` (ví dụ tối thiểu prose-only: `classes:["prose"]`, `audiences:["readers"]`, `allow_follow:true`, `expected_policy_epoch:null`).
+- Client sau đó đọc `gbrain://skills` (schema_version 2) hoặc gọi `list_skills`; cả hai trả về cùng catalog đã authorized.
+
+Quy trình này đã được chạy tay trên brain host nhưng chưa có kiểm tra tự động trong repository.
+
 ## Nguyên tắc vận hành
 
 - Một commit được push từ máy khác **không tự động xuất hiện** trong checkout của brain host ở managed mode.
