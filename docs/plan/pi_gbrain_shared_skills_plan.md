@@ -4,6 +4,17 @@
 
 Make a deliberately selected, customizable set of GBrain skills available to the Pi agent through the GBrain MCP resource `gbrain://skills`. Do not install or expose every upstream skill by default.
 
+## Checklist
+
+- [ ] Verify the pinned GBrain version, seed candidates, manifest format, and shared-skills commands.
+- [ ] Review and select an explicit allowlist of skills and their ownership policy.
+- [ ] Verify source adoption, publication policy, MCP surface, and Pi authorization.
+- [ ] Define and implement the approved seed and deployment behavior without overwriting operator content.
+- [ ] Document any runtime variables, startup changes, mounts, and image pins.
+- [ ] Test catalog discovery and revision-bound skill retrieval with disposable state.
+- [ ] Verify persistence, offline seeding, publication changes, and permission boundaries.
+- [ ] Record versions, policy and grant configuration, and acceptance results.
+
 ## Architecture
 
 - GBrain is the canonical publisher and authorization boundary for skills.

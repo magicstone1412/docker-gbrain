@@ -28,6 +28,20 @@ Do not change:
 - The existing compatibility lock path under `/root/.gbrain`, unless option (a) is selected.
 - The embedding-provider precedence: Voyage, then OpenAI, then no embedding.
 
+## Checklist
+
+- [x] Phase 0: Establish the baseline and map existing behavior.
+- [x] Phase 1: Verify s6-overlay semantics in a minimal image.
+- [x] Phase 2: Create the rootfs layout and shared library.
+- [x] Phase 3: Implement root identity initialization.
+- [x] Phase 4: Implement initialization steps.
+- [x] Phase 5: Implement supervised services.
+- [x] Phase 6: Update the image and Compose configuration.
+- [x] Phase 7: Update documentation and the runtime contract.
+- [x] Phase 8: Prepare disposable test fixtures and cleanup.
+- [x] Phase 9: Complete the verification matrix and record results.
+- [x] Complete the deliverables and resolve the decision gates.
+
 ## Compatibility Contract
 
 The implementation must preserve these invariants.
