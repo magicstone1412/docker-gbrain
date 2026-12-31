@@ -8,6 +8,16 @@ Ghi chú này hướng dẫn vận hành `/data/brain` khi brain được lưu t
 
 Bắt đầu từ schema brain được khuyến nghị của upstream: [GBRAIN_RECOMMENDED_SCHEMA.md](https://github.com/garrytan/gbrain/blob/master/docs/GBRAIN_RECOMMENDED_SCHEMA.md). Tài liệu mô tả các file và quy ước trang mà một brain repository nên tuân theo; hãy dùng nó làm khuôn khi khởi tạo `/data/brain` lần đầu.
 
+## Khởi tạo mới và xử lý lỗi khởi động
+
+Với database mới, mount `/data/brain` **rỗng** (kể cả không có thư mục `.git`). Startup chạy `gbrain init --content-root /data/brain` trước khi tạo Git repository. Startup không xóa hoặc tự nhận nội dung có sẵn; thư mục đã có dữ liệu cần quy trình adoption hoặc đăng ký source riêng của upstream, hiện chưa được kiểm chứng tại đây.
+
+Nếu khởi tạo mới thất bại, kiểm tra `docker compose logs gbrain`, database, cấu hình và thư mục brain. Startup giữ lại `$GBRAIN_HOME/.gbrain/.wrapper-init-pending` và chặn các lần khởi động sau, kể cả khi schema mới được tạo một phần. Sao lưu dữ liệu persistent, xử lý nguyên nhân và phần khởi tạo dở dang trước khi xóa marker; chỉ xóa dữ liệu trong môi trường thử nghiệm có thể bỏ đi.
+
+Với database đã có, cả classic và managed đều dừng nếu source path đã ghi khác rỗng và khác `BRAIN_DIR`. Startup không tự sửa đường dẫn. Khôi phục mount/path đúng hoặc dùng quy trình migration upstream đã được kiểm chứng; sao lưu database và brain trước.
+
+Các hành vi này cần image chứa thay đổi wrapper; Compose dùng image đã publish, vì vậy cần build và publish lại hoặc chủ động dùng image build local.
+
 ## Nguyên tắc vận hành
 
 - Một commit được push từ máy khác **không tự động xuất hiện** trong checkout của brain host ở managed mode.
@@ -381,8 +391,8 @@ Ngoài ra, **chỉ phục hồi được những gì thực sự đã được p
 ### 3. Quy trình phục hồi (môi trường mới, chỉ còn GitHub)
 
 1. Dựng lại thư mục wrapper: compose, `.env` (key mới), `./.config` và `./state` **rỗng**.
-2. Clone repo: `git clone git@github.com:magicstone1412/brain.git brain`. Kiểm tra `git -C brain ls-files | grep -i gbrain-owner` để chắc không có file stamp cũ lẫn vào.
-3. **Khởi động ở `GBRAIN_MODE=classic`.** Brain mới từ Git chưa được claim, nên managed chưa dùng được. Entrypoint sẽ chạy `gbrain init` lần đầu (tạo schema), đặt `local_path`, và vòng sync sẽ nhập toàn bộ trang.
+2. Clone repo vào **thư mục riêng** để kiểm tra và sao lưu. Dùng `git -C <clone> ls-files | grep -i gbrain-owner` để kiểm tra stamp cũ đã commit. Không đặt clone tại `./brain` trước khi khởi tạo mới: thư mục `.git` khiến content root không còn rỗng.
+3. Quy trình clone rồi khởi động trước đây không tương thích với khởi tạo mới. Quy trình import hoặc adoption nội dung Git có sẵn vào brain mới chưa được kiểm chứng với wrapper này; hãy dừng lại và kiểm chứng workflow upstream đúng phiên bản trong môi trường thử nghiệm trước khi phục hồi dữ liệu production.
 4. Nếu muốn chủ động: trong container chạy `gbrain sync --repo /data/brain`, rồi `gbrain extract all` (dựng lại link, timeline, facts, takes), rồi `gbrain embed --stale` (xem trước bằng `--dry-run` vì tốn tiền).
 5. Kiểm tra: `gbrain stats` so với số liệu baseline bạn đã lưu (821 pages, 3843 chunks, 755 links, 148 tags, 118 timeline; số trang có thể lệch nhẹ vì DB cũ còn trang xóa mềm), rồi `gbrain doctor`.
 
@@ -394,13 +404,13 @@ Ngoài ra, **chỉ phục hồi được những gì thực sự đã được p
 4. **Claim + activate lại** theo `gbrain-managed-migration-plan.md` (Giai đoạn 2 đến 4, bỏ phần backup cũ), rồi bật `git-durability` ngay lập tức. Lần này dễ hơn vì brain mới, sạch.
 5. Dọn dữ liệu thử, kiểm tra `ls-remote` khớp HEAD.
 
-Một biến thể khác: nếu chỉ mất DB nhưng còn `./brain`, `./state`, `./.config`, đừng dùng lại checkout đã có stamp và reservation, vì chúng tham chiếu một brain id không còn trong DB. Tôi chưa xác minh cách gbrain xử lý. An toàn nhất là clone mới từ GitHub như trên.
+Một biến thể khác: nếu chỉ mất DB nhưng còn `./brain`, `./state`, `./.config`, đừng dùng lại checkout đã có stamp và reservation, vì chúng tham chiếu một brain id không còn trong DB. Tôi chưa xác minh cách gbrain xử lý. Hãy giữ bản sao lưu và kiểm chứng quy trình phục hồi đúng phiên bản trong môi trường thử nghiệm trước khi tiếp tục.
 
 ### 5. Chuẩn bị trước để phục hồi thật sự chạy được
 
 1. **Kiểm tra GitHub luôn đủ mới:** bật durability, chạy `gbrain backup check`, và định kỳ so `git rev-parse HEAD` với `git ls-remote origin master`.
 2. **`pg_dump` định kỳ sang nơi khác máy** (object storage hoặc máy khác, mã hóa). Phần DB-only trong bảng trên chỉ cứu được bằng cách này.
-3. **Diễn tập phục hồi** trong project compose tách biệt: tên project khác, Postgres và `./brain` riêng, không publish cổng 7333, không đặt `BRAIN_REMOTE`, `AUTOPILOT_ENABLED=false`, không có key embed (entrypoint sẽ chạy `--no-embedding`, không tốn tiền). Quan trọng: đặt `git remote set-url --push origin no_push` trong checkout diễn tập để tuyệt đối không push nhầm lên GitHub thật. So `gbrain stats` sau `sync` và `extract all` với baseline. Làm mỗi quý một lần.
+3. **Sau khi kiểm chứng quy trình import/adoption, diễn tập phục hồi** trong project compose tách biệt: tên project khác, Postgres và `./brain` riêng, không publish cổng 7333, không đặt `BRAIN_REMOTE`, `AUTOPILOT_ENABLED=false`, không có key embed (entrypoint sẽ chạy `--no-embedding`, không tốn tiền). Quan trọng: đặt `git remote set-url --push origin no_push` trong checkout diễn tập để tuyệt đối không push nhầm lên GitHub thật. So `gbrain stats` sau `sync` và `extract all` với baseline. Làm mỗi quý một lần.
 
 ## Tài liệu upstream khi xử lý sự cố
 

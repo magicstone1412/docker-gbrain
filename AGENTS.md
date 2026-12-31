@@ -40,7 +40,7 @@ git status --short
 - Voyage persists as `voyage:voyage-4` with 1024 dimensions; OpenAI persists as `openai:text-embedding-3-large` with 3072 dimensions.
 - `gbrain init` rewrites config, so embedding configuration and paid-run preapproval must be applied after init.
 - Existing databases are detected through the `pages` table. First initialization and migration-only startup are intentionally separate paths.
-- `/data/brain` is persistent user content. Startup points the default database source there and initializes/configures it as a Git repository.
+- `/data/brain` is persistent user content. Fresh database initialization uses `--content-root "$BRAIN_DIR"` and requires an empty directory; startup then initializes/configures Git. Both modes reject an existing nonempty source path that differs from `BRAIN_DIR` rather than moving it. Fresh init failures leave `$GBRAIN_DIR/.wrapper-init-pending`, block later init steps and subsequent starts, and require operator inspection before removing the marker; never delete user content automatically.
 - s6-overlay is PID 1. The container must start as root; `PUID`/`PGID` select the uid/gid for gbrain services. Direct non-root startup is unsupported.
 - `GBRAIN_MODE=classic` (default) starts the 30-second auto-commit watcher and runs `gbrain sync --repo /data/brain`.
 - `GBRAIN_MODE=managed` disables auto-commit and runs `gbrain sync --source default --no-pull`. Startup reads `gbrain sources writer status` and warns if `git_durability` is not `on`/`enabled` (it never changes it).

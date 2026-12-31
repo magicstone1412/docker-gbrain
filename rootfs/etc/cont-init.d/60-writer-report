@@ -2,4 +2,5 @@
 set -e
 . /etc/gbrain/lib.sh
 cd /app
+[ ! -e "$GBRAIN_DIR/.wrapper-init-pending" ] || { echo "[error] fresh initialization incomplete; skipping this step." >&2; exit 1; }
 if [ "$GBRAIN_MODE" = managed ]; then status=$(as_user gbrain sources writer status "$GBRAIN_SOURCE_ID" --brain host --json 2>/dev/null || true); printf %s "$status" | grep -Eq '"git_durability"[[:space:]]*:[[:space:]]*"(on|enabled)"' && echo 'Git durability: on' || echo "  [warn] managed mode: git_durability is not on/enabled for source '$GBRAIN_SOURCE_ID'."; fi

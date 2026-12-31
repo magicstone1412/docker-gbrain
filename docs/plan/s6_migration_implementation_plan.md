@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Migrate the container process model from the monolithic `entrypoint.sh` to s6-overlay v3 while preserving every existing gbrain runtime behavior. This is a process-supervision refactor, not a gbrain feature change.
+Migrate the container process model from the monolithic `entrypoint.sh` to s6-overlay v3 while preserving existing runtime behavior except for the intentional differences in the migration spec, including D6 fresh content-root initialization.
 
 Source of truth:
 
 - `entrypoint.sh` for current behavior
-- `docs/plan/S6_MIGRATION_SPEC.md` for constraints and acceptance criteria
+- `docs/spec/spec_s6_migration.md` for constraints and acceptance criteria
 - `AGENTS.md` for repository runtime contract
 
 ## Scope
@@ -18,7 +18,7 @@ The migration affects:
 - `rootfs/`: new s6 initialization scripts, services, and shared shell library.
 - `docker-compose.yml`: remove Docker `init: true`; retain runtime environment, mounts, ports, and shutdown grace period.
 - `README.md`, `docs/en/deployment-guide.md`, `docs/vi/deployment-guide.md`, and `AGENTS.md`: document the s6 startup model and rollback path if behavior or startup instructions change.
-- `docs/plan/S6_MIGRATION_SPEC.md`: replace each resolved `VERIFY` item with tested evidence and the final selected mechanism.
+- `docs/spec/spec_s6_migration.md`: record intentional differences and tested evidence.
 
 Do not change:
 
@@ -53,7 +53,7 @@ The implementation must preserve these invariants.
 5. All gbrain and Git commands run as the target uid/gid whenever `PUID != 0`.
 6. SSH private keys must be copied into `/home/gbrain/.ssh-runtime` with private permissions. The system SSH Include file must be root-owned and mode `0644` so normal startup processes and root `docker exec` shells can use it.
 7. The database readiness check stays hard-coded to `gbrain-postgres:5432`.
-8. `gbrain init` must keep the existing first-run versus migration-only behavior. Embedding configuration and paid-run preapproval must still be applied after init.
+8. `gbrain init` retains separate first-run and existing-database paths. For a fresh database, D6 uses `--content-root "$BRAIN_DIR"` and fails closed on initialization failure; the existing-database init remains best-effort. Embedding configuration and paid-run preapproval must still be applied after init.
 9. Classic mode runs the auto-commit watcher and classic repository sync. Managed mode never starts auto-commit and uses `gbrain sync --source <id> --no-pull`.
 10. A sync, refresh, or embed failure must not stop future sync cycles.
 11. Autopilot failure must not stop startup. The independent jobs worker always runs, regardless of autopilot state.
@@ -81,7 +81,7 @@ Before editing, inspect the complete current behavior in `entrypoint.sh` and pro
 | Independent jobs worker | `services.d/job-worker` | target uid |
 | MCP HTTP server | `services.d/serve` | target uid |
 
-Record the exact log messages and tolerated non-zero exit paths where they are operationally useful. Do not silently turn a tolerated legacy error into a fatal s6 init failure.
+Record the exact log messages and tolerated non-zero exit paths where they are operationally useful. Do not silently turn a tolerated legacy error into a fatal s6 init failure; D6 explicitly makes fresh initialization failure fatal.
 
 ## Phase 1: Prove s6-overlay Semantics in a Minimal Image
 
@@ -188,8 +188,8 @@ Run all gbrain commands as the target uid.
 
 1. Detect existing setup through the `pages` table.
 2. Select embedding settings in this exact order: Voyage, OpenAI, no embedding.
-3. Preserve separate first initialization and migration-only gbrain init calls.
-4. Preserve tolerated non-zero exit handling and warning text intent.
+3. Preserve separate first initialization and existing-database gbrain init calls. For a fresh database use `--content-root "$BRAIN_DIR"`; upstream requires an empty directory.
+4. Keep existing-database init best-effort. For fresh init, create `$GBRAIN_DIR/.wrapper-init-pending` before the command and remove it only after success; failure stops startup, leaves the marker for operator inspection, and blocks subsequent init steps and starts even if a partial schema exists. Never automatically delete or adopt existing content.
 5. Patch embedding model and dimensions after `gbrain init` rewrites config.
 6. Apply `consent.preapprove.paid.max_usd_per_run` after init when non-empty.
 7. Ensure temporary config files are target-owned.
@@ -219,9 +219,9 @@ Separate root-only and target-user work carefully.
 
 ### `40-source`
 
-- In classic mode, set the source path only when it differs.
-- In managed mode, never rewrite the recorded source path.
-- Fail clearly when managed `sources.local_path` differs from `BRAIN_DIR`.
+- Neither mode rewrites the recorded source path.
+- Fail clearly when a nonempty `sources.local_path` differs from `BRAIN_DIR`; source migration requires an explicit operator action.
+- If fresh initialization is incomplete, skip this step and the other subsequent init steps.
 
 ### `50-autopilot-install`
 
@@ -390,6 +390,19 @@ rm -rf fixtures/s6-test/state fixtures/s6-test/brain fixtures/s6-test/config fix
 
 Do not run the cleanup command from a directory where `fixtures/s6-test` is a symlink or has been repointed to user data. Verify the resolved paths before deletion.
 
+## D6: Fresh Brain Compatibility — Implementation and Evidence
+
+- [x] Implement fresh `--content-root "$BRAIN_DIR"`, the persistent failure marker and guards in subsequent init scripts; reject mismatched recorded source paths in both modes without SQL updates.
+- [x] Document D6 in `docs/spec/spec_s6_migration.md`, `README.md` and `AGENTS.md`.
+- [x] With disposable PostgreSQL and volumes, test fresh managed and classic startup as `PUID=1000`, initial sync and restart: both registered `/data/brain`, synced and restarted.
+- [x] Test a fresh database with a pre-existing file: initialization stopped, the file was preserved and no Git repository was created; restart remained blocked by the marker.
+- [x] Test classic mode against a disposable database fixture with a different recorded source path: startup stopped and the path stayed unchanged.
+- [x] Run shell syntax checks, `docker compose config -q` and `git diff --check`.
+- [ ] Run the full Dockerfile build and root runtime variant for D6; the runtime test used the published GBrain `v0.60.889.0` image with the modified rootfs copied into a temporary local image, not a full local image build.
+- [ ] Validate migration/adoption of existing content and a real existing installation separately; no user data was used or migrated.
+
+All disposable containers, named volumes and the test network were removed. Compose still uses the published image, so local changes require a deliberate local build/test path or a newly published image.
+
 ## Phase 9: Verification Matrix
 
 Run all checks against the disposable fixtures above and a PostgreSQL service resolvable as `gbrain-postgres:5432`.
@@ -515,7 +528,7 @@ The implementation is complete only when it includes:
 
 - Running autopilot as an s6 longrun service; it is launched and restarted by the watchdog, while s6 owns the sole jobs worker.
 - Guaranteeing direct non-root container launch via `user: "1000:1000"` if s6-overlay does not support it reliably; the supported path for this migration is root startup plus `PUID`/`PGID`.
-- Changing gbrain writer ownership, durability, source management, or database configuration.
+- Changing gbrain writer ownership or durability, or migrating/adopting existing source content; D6 only selects the root for fresh initialization and rejects mismatched existing paths.
 - Moving the recorded coordination lock to another directory.
 - Adding a test framework, new runtime dependency, or unrelated configuration abstraction.
 

@@ -2,12 +2,13 @@
 set -e
 . /etc/gbrain/lib.sh
 cd /app
+[ ! -e "$GBRAIN_DIR/.wrapper-init-pending" ] || { echo "[error] fresh initialization incomplete; skipping this step." >&2; exit 1; }
 CURRENT_LOCAL_PATH=$(as_user psql "$DATABASE_URL" -Atc "SELECT local_path FROM sources WHERE id = '$GBRAIN_SOURCE_ID';" 2>/dev/null || true)
 if [ "$GBRAIN_MODE" = managed ]; then
   if [ -n "$CURRENT_LOCAL_PATH" ] && [ "$CURRENT_LOCAL_PATH" != "$BRAIN_DIR" ]; then echo "[error] managed mode: BRAIN_DIR=$BRAIN_DIR but sources.local_path=$CURRENT_LOCAL_PATH for source '$GBRAIN_SOURCE_ID'." >&2; exit 78; fi
   [ -n "$CURRENT_LOCAL_PATH" ] && echo "Managed mode: source '$GBRAIN_SOURCE_ID' path verified ($CURRENT_LOCAL_PATH)" || echo "  [warn] managed source path could not be read"
 else
-  as_user psql "$DATABASE_URL" -c "UPDATE sources SET local_path = '$BRAIN_DIR' WHERE id = '$GBRAIN_SOURCE_ID' AND local_path IS DISTINCT FROM '$BRAIN_DIR';" 2>/dev/null || true
+  if [ -n "$CURRENT_LOCAL_PATH" ] && [ "$CURRENT_LOCAL_PATH" != "$BRAIN_DIR" ]; then echo "[error] classic mode: BRAIN_DIR=$BRAIN_DIR but sources.local_path=$CURRENT_LOCAL_PATH for source '$GBRAIN_SOURCE_ID'; migrate the source explicitly." >&2; exit 78; fi
 fi
 echo "GBrain mode: $GBRAIN_MODE (brain: $BRAIN_DIR, source: $GBRAIN_SOURCE_ID)"
 REFRESH_ENABLED=false

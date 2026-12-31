@@ -2,6 +2,7 @@
 set -e
 . /etc/gbrain/lib.sh
 cd /app
+[ ! -e "$GBRAIN_DIR/.wrapper-init-pending" ] || { echo "[error] fresh initialization incomplete; skipping this step." >&2; exit 1; }
 echo "Configuring brain repo ($BRAIN_DIR)..."
 as_user mkdir -p "$BRAIN_DIR"; require_writable "$BRAIN_DIR"
 is_mountpoint "$BRAIN_DIR" || echo "  [warn] $BRAIN_DIR is not a mount point: the brain is lost on recreate"

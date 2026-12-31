@@ -102,7 +102,9 @@ gbrain embed --stale
 
 ## Persistent brain and SSH remotes
 
-Mount `/data/brain`; it is initialized as a Git repository on first startup and its `default` PostgreSQL source is pointed at that path.
+Mount `/data/brain`. A fresh database requires this directory to be empty: `gbrain init --content-root /data/brain` registers it as the default source, then startup initializes Git. Existing source paths are not moved; either mode stops if a nonempty recorded path differs from `BRAIN_DIR`. A nonempty directory with a fresh database requires an explicit upstream adoption or source registration workflow; startup will not delete its contents.
+
+If fresh initialization fails, startup leaves `$GBRAIN_HOME/.gbrain/.wrapper-init-pending` and blocks subsequent starts to prevent a partially initialized database from being mistaken for a complete one. Inspect the database, config and brain directory and resolve the failure before removing that marker. Do not delete persistent data to retry unless it is disposable.
 
 For a private SSH remote, mount host keys read-only and set `BRAIN_REMOTE`:
 
@@ -143,12 +145,12 @@ The Compose service uses the published image. To test local image changes, build
 s6-overlay runs the following initialization and supervised services:
 
 1. Waits for `gbrain-postgres:5432`, validates identity and runtime settings, and exports normalized environment values to s6 services.
-2. Detects an existing database by checking for the `pages` table, then runs `gbrain init` or migrations and reapplies embedding and paid-run settings.
-3. Initializes `/data/brain` as Git and points the default database source to it.
+2. Detects an existing database by checking for the `pages` table. Fresh initialization selects `BRAIN_DIR` as content root and must succeed; existing initialization remains best-effort. Embedding and paid-run settings are reapplied.
+3. Initializes `/data/brain` as Git and checks an existing source path against it without moving the source.
 4. Supervises the classic auto-commit watcher when applicable, the sync/embed loop, one independent `gbrain jobs work` worker, and the optional dispatch-only autopilot watchdog.
 5. Supervises `gbrain serve --http --port 7333 --bind 0.0.0.0`; an unexpected serve crash halts the container. Compose uses `restart: unless-stopped`; do not rely on `on-failure` because the s6 halt exit status may be zero.
 
-Initialization commands that are safe to repeat are intentionally tolerant of non-zero exits so an existing installation can restart.
+Some repeatable initialization commands remain tolerant of non-zero exits so an existing installation can restart; fresh initialization failures stop the container.
 
 If `gbrain doctor` reports `two_consumers_on_host` after startup, first verify that `serve` is healthy and has registered its heartbeat. Only then restart `job-worker` and inspect the consumer mode in the writer status output:
 

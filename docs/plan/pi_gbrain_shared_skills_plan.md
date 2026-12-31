@@ -53,7 +53,7 @@ Before enabling Pi access:
 - Verify the content root and `skillpack.json` format expected by that version; do not assume a manifest from a different upstream commit is compatible.
 - Review the source's shared-skills policy and publish only the intended file classes and audiences.
 - Grant the Pi principal only the discovery/read/follow permissions required for this workflow. Following skills is not editor or publisher authority.
-- Confirm the MCP surface used by the deployment exposes shared-skill discovery. The upstream guide says the `starter` surface includes it while `verbs` does not; verify the actual deployed version and configuration.
+- Confirm the MCP surface used by the deployment exposes shared-skill discovery. The `v0.60.889.0` upstream guide says shared skills are not in `starter`, `core`, or `verbs`; it recommends an effective `full` surface with narrowly restricted operation and source grants for read-only HTTP clients. Verify the actual deployed version and configuration.
 - Verify Pi reads the catalog and fetches relevant skill bodies by qualified identity and immutable revision, rather than using an unqualified name or stale local copy.
 
 ## s6 and Deployment Changes (Future Implementation)
@@ -77,6 +77,16 @@ Before implementing:
 - Inspect the exact seed candidates, dependencies/assets, licensing/provenance, and manifest schema.
 - Confirm shared-skills migration/adoption and publication commands available in the pinned binary; upstream documentation can evolve independently of the image pin.
 - Determine the Pi MCP connection's authorization and surface configuration, and test `gbrain://skills` end to end against a disposable brain.
+
+## Verification Progress
+
+The checklist remains open: the following are partial observations, not disposable-runtime acceptance results.
+
+- CI pins `v0.60.889.0`, whose tag resolved to commit `a22b8ec5c34d0762ec82bb6c5f60031b88be107b`. The updated `skywirex/gbrain:s6` image (manifest digest `sha256:65731d076da6418586add3544b17585a5e623d0e3351730a08ee08b1fb0d0ef6`) reports that tag and commit in `/app/.gbrain-build-info`; `gbrain --version` reports `0.60.889.0`. A mutable image tag can change; verify it again at deployment. The compatibility of the requested skills commit remains unverified.
+- On a fresh disposable PostgreSQL database and volumes, the wrapper's `gbrain init` set `mcp.publish_skills=true`, created and approved the upstream `gbrain-memory` pack (`brain-router`, `memory-care`, `memory-recall`), and the server reported `Skills: published`. The local v2 CLI catalog listed these three skills. This does not establish remote authorization or test existing installations; the desired disabled default does not follow from upstream defaults.
+- The installed Pi MCP documentation describes paginated resource listing and `read_mcp_resource`. A read-only query through the currently connected Pi principal returned an empty v2 skills catalog; this does not test resource reads, revisions, or authorization boundaries. No production policy or content was changed.
+- The previous wrapper failed fresh startup because init registered the default source under `/home/gbrain/.gbrain/content/<brain-id>/default`, not `/data/brain`. The wrapper now initializes fresh databases with `--content-root "$BRAIN_DIR"`. Disposable PostgreSQL tests with the pinned published image plus modified rootfs confirmed startup, first sync and restart in managed and classic modes. Existing deployments and shared-skills end-to-end acceptance still need separate verification.
+- The pinned image was tested with disposable PostgreSQL and volumes; remote MCP publication gates, Pi resource reads, revisions, and permission boundaries remain untested. Review and approve the selected skills, ownership policy, and any seeding decision before implementation.
 
 ## Acceptance Criteria
 
