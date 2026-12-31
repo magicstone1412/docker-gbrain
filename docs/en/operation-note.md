@@ -69,7 +69,16 @@ docker exec gbrain gbrain apply-migrations --migration 0.53.0 --dry-run --json
 # 2. Quiesce writers. --confirm-quiesced is YOUR attestation that every
 #    writer (serve, sync, autopilot, job worker, direct filesystem writers)
 #    is stopped — gbrain does not isolate them for you.
-docker compose stop gbrain          # stop the whole service; it owns all writers
+#    s6-svc is NOT on the docker exec PATH; use the absolute path.
+#    Down ALL five services; missing one leaves a hidden writer and
+#    writer_not_quiesced will not clear. The container stays up so you can
+#    still docker exec; only the MCP endpoint (serve) is briefly unavailable.
+S6=/package/admin/s6/command/s6-svc
+for s in autocommit autopilot-watchdog sync-loop serve job-worker; do
+  docker exec gbrain $S6 -d /run/service/$s
+done
+# verify nothing is still running as a gbrain writer:
+docker exec gbrain sh -c 'ps aux | grep "gbrain " | grep -v grep' || true
 
 docker exec gbrain gbrain sources writer status --json   # take fresh admin_state
 docker exec gbrain gbrain sources writer activate --shared-skills \
@@ -79,9 +88,15 @@ docker exec gbrain gbrain sources writer activate --shared-skills \
   --confirm-quiesced --admin-intent writer_activate \
   --expected-state "<admin_state>" --json
 
-# 3. Finish the migration and restart
+# 3. Finish the migration and restart all services
+#    Re-read admin_state first if any activate step already succeeded — it
+#    changes after each applied command.
 docker exec gbrain gbrain apply-migrations --migration 0.53.0 --yes
-docker compose up -d gbrain
+for s in autocommit autopilot-watchdog sync-loop serve job-worker; do
+  docker exec gbrain $S6 -u /run/service/$s
+done
+# serve is the MCP endpoint; it should answer /health within a few seconds.
+docker exec gbrain sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do wget -qO- http://127.0.0.1:7333/health && break || sleep 1; done' || true
 ```
 
 The binding/claim for `default` → `/data/brain` usually already exists (it is created during managed-mode onboarding); check `sources writer status --json` `bindings` before attempting a `writer claim`. Do not downgrade the binary or disable the writer floor to undo activation — rollback means publishing a prior revision as a new revision.
@@ -94,6 +109,50 @@ The binding/claim for `default` → `/data/brain` usually already exists (it is 
 - Clients then read `gbrain://skills` (schema_version 2) or call `list_skills`; both return the same authorized catalog.
 
 This end-to-end flow has been exercised manually on the deployment host but is not yet covered by an automated check in this repository.
+### Verify the writer activation
+
+After `apply-migrations --migration 0.53.0 --yes` reports "no host action owed" for `default` and `/health` answers again:
+
+```sh
+# All five services should be back; serve owns the MCP endpoint.
+docker exec gbrain sh -c 'ps aux | grep "gbrain " | grep -v grep'
+
+# Writer status should show protocol_version 2 and no pending ownership stage.
+docker exec gbrain gbrain sources writer status --json | grep -E 'protocol_version|skill_bundles|ownership|stage'
+
+# The skills resource is now reachable but still empty until content is published.
+docker exec gbrain gbrain call --source default list_skills '{"schema_version":2}' --json
+```
+
+### Publish the first skill
+
+The catalog is empty until at least one skill is published into the source's content root. Two gates must be satisfied first:
+
+1. **Source policy exists** — check with `gbrain call --source default get_skill_policy '{}' --json`. If absent, an owner token (`skill_publisher` scope; the pi token is read-only) approves one:
+
+   ```sh
+   docker exec gbrain gbrain call --source default set_skill_policy '{
+     "classes": ["prose"],
+     "audiences": ["readers"],
+     "allow_follow": true,
+     "expected_policy_epoch": null
+   }' --json
+   ```
+
+2. **Skill content published** — `import_skill_proposal` requires the complete file set plus SHA-256 `expected_hashes` for every affected file and `skillpack.json`. For a first publish, build the proposal from a folder that already contains `SKILL.md` (plus any sibling files the skill references):
+
+   ```sh
+   # Stage files under the source content root first (this is a proposal,
+   # not a published revision — import_skill_proposal is what commits it).
+   docker exec gbrain gbrain skills check /path/to/skill --target local --json
+
+   docker exec gbrain gbrain call --source default import_skill_proposal '<proposal-json>' --json
+   ```
+
+   `<proposal-json>` must include `source_id`, `expected_revision`, `request_id`, `files`, and `expected_hashes`. See upstream `docs/guides/shared-brain-skills.md` for the exact schema; the MCP `put_skill` tool accepts the same payload shape if you prefer calling it over `gbrain call`.
+
+After publish, `list_skills` (schema_version 2) and the `gbrain://skills` resource return the same authorized catalog; `get_skill` still serves the legacy `cwd_walk_up` path for un-published local skills.
+
 
 ## Operating principles
 

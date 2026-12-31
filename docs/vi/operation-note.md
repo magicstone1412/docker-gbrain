@@ -69,7 +69,16 @@ docker exec gbrain gbrain apply-migrations --migration 0.53.0 --dry-run --json
 # 2. Quiesce writer. --confirm-quiesced là xác nhận CỦA BẠN rằng mọi writer
 #    (serve, sync, autopilot, job worker, writer filesystem trực tiếp) đã dừng —
 #    gbrain không tự isolate chúng.
-docker compose stop gbrain          # dừng cả service; nó sở hữu mọi writer
+#    s6-svc KHÔNG nằm trong PATH của docker exec; dùng đường dẫn tuyệt đối.
+#    Phải down CẢ 5 services; sót một service để lại writer ngầm và
+#    writer_not_quiesced sẽ không qua. Container vẫn sống nên docker exec vẫn
+#    dùng được; chỉ MCP endpoint (serve) ngừng trong vài giây.
+S6=/package/admin/s6/command/s6-svc
+for s in autocommit autopilot-watchdog sync-loop serve job-worker; do
+  docker exec gbrain $S6 -d /run/service/$s
+done
+# kiểm tra không còn process gbrain nào là writer:
+docker exec gbrain sh -c 'ps aux | grep "gbrain " | grep -v grep' || true
 
 docker exec gbrain gbrain sources writer status --json   # lấy admin_state mới
 docker exec gbrain gbrain sources writer activate --shared-skills \
@@ -79,9 +88,14 @@ docker exec gbrain gbrain sources writer activate --shared-skills \
   --confirm-quiesced --admin-intent writer_activate \
   --expected-state "<admin_state>" --json
 
-# 3. Hoàn tất migration rồi khởi động lại
+# 3. Hoàn tất migration rồi bật lại tất cả services
+#    Đọc lại admin_state nếu bước activate nào đã apply — nó đổi sau mỗi lệnh.
 docker exec gbrain gbrain apply-migrations --migration 0.53.0 --yes
-docker compose up -d gbrain
+for s in autocommit autopilot-watchdog sync-loop serve job-worker; do
+  docker exec gbrain $S6 -u /run/service/$s
+done
+# serve là MCP endpoint; /health phải trả lời trong vài giây.
+docker exec gbrain sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do wget -qO- http://127.0.0.1:7333/health && break || sleep 1; done' || true
 ```
 
 Binding/claim của `default` → `/data/brain` thường đã tồn tại (được tạo trong managed-mode onboarding); kiểm tra `bindings` trong `sources writer status --json` trước khi chạy `writer claim`. Không downgrade binary hay tắt writer floor để undo activation — rollback là publish revision cũ dưới dạng revision mới.
@@ -94,6 +108,50 @@ Binding/claim của `default` → `/data/brain` thường đã tồn tại (đư
 - Client sau đó đọc `gbrain://skills` (schema_version 2) hoặc gọi `list_skills`; cả hai trả về cùng catalog đã authorized.
 
 Quy trình này đã được chạy tay trên brain host nhưng chưa có kiểm tra tự động trong repository.
+### Kiểm tra sau khi activate writer
+
+Sau khi `apply-migrations --migration 0.53.0 --yes` báo "no host action owed" cho `default` và `/health` trả lời trở lại:
+
+```sh
+# Cả 5 services phải đã chạy lại; serve sở hữu MCP endpoint.
+docker exec gbrain sh -c 'ps aux | grep "gbrain " | grep -v grep'
+
+# Writer status phải có protocol_version 2, không còn stage ownership pending.
+docker exec gbrain gbrain sources writer status --json | grep -E 'protocol_version|skill_bundles|ownership|stage'
+
+# Resource skills đã truy cập được nhưng vẫn rỗng cho tới khi có content publish.
+docker exec gbrain gbrain call --source default list_skills '{"schema_version":2}' --json
+```
+
+### Publish skill đầu tiên
+
+Catalog rỗng cho tới khi ít nhất một skill được publish vào content root của source. Phải thỏa hai điều kiện trước:
+
+1. **Source đã có policy** — kiểm tra bằng `gbrain call --source default get_skill_policy '{}' --json`. Nếu chưa có, owner token (`skill_publisher` scope; token pi là read-only) approve một policy:
+
+   ```sh
+   docker exec gbrain gbrain call --source default set_skill_policy '{
+     "classes": ["prose"],
+     "audiences": ["readers"],
+     "allow_follow": true,
+     "expected_policy_epoch": null
+   }' --json
+   ```
+
+2. **Skill content đã publish** — `import_skill_proposal` yêu cầu complete file set cộng `expected_hashes` là SHA-256 của mọi file bị ảnh hưởng và `skillpack.json`. Với publish đầu tiên, build proposal từ folder đã chứa `SKILL.md` (và các file sibling skill tham chiếu):
+
+   ```sh
+   # Đặt file vào content root của source trước (đây là proposal,
+   # không phải published revision — import_skill_proposal mới commit nó).
+   docker exec gbrain gbrain skills check /path/to/skill --target local --json
+
+   docker exec gbrain gbrain call --source default import_skill_proposal '<proposal-json>' --json
+   ```
+
+   `<proposal-json>` phải có `source_id`, `expected_revision`, `request_id`, `files`, và `expected_hashes`. Xem upstream `docs/guides/shared-brain-skills.md` để biết schema chính xác; MCP tool `put_skill` nhận cùng payload shape nếu bạn muốn gọi qua MCP thay vì `gbrain call`.
+
+Sau khi publish, `list_skills` (schema_version 2) và resource `gbrain://skills` trả về cùng authorized catalog; `get_skill` vẫn phục vụ legacy `cwd_walk_up` path cho skill local chưa publish.
+
 
 ## Nguyên tắc vận hành
 
