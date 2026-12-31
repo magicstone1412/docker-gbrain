@@ -2,6 +2,7 @@
 set -e
 . /etc/gbrain/lib.sh
 cd /app
+[ ! -e "$GBRAIN_DIR/.wrapper-init-pending" ] || { echo "[error] fresh initialization incomplete; skipping this step." >&2; exit 1; }
 SSH_RUNTIME_DIR=/home/gbrain/.ssh-runtime; SSH_SRC=
 if [ "$PUID" = 0 ]; then mkdir -p "$SSH_RUNTIME_DIR"; else install -d -o "$PUID" -g "$PGID" -m 700 "$SSH_RUNTIME_DIR"; fi
 for d in "${SSH_MOUNT_DIR:-}" "$HOME/.ssh" /root/.ssh; do [ -n "$d" ] && ls "$d"/id_* >/dev/null 2>&1 && { SSH_SRC=$d; break; }; done

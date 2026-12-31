@@ -2,6 +2,8 @@
 set -e
 . /etc/gbrain/lib.sh
 cd /app
+INIT_PENDING="$GBRAIN_DIR/.wrapper-init-pending"
+if [ -e "$INIT_PENDING" ]; then echo "[error] an earlier fresh initialization did not complete; inspect the database and $BRAIN_DIR before removing $INIT_PENDING." >&2; exit 1; fi
 ALREADY_INITIALIZED=false
 if as_user psql "$DATABASE_URL" -c "\dt pages" 2>/dev/null | grep -q pages; then ALREADY_INITIALIZED=true; fi
 VOYAGE_API_KEY=$(printenv VOYAGE_API_KEY 2>/dev/null || true); OPENAI_API_KEY=$(printenv OPENAI_API_KEY 2>/dev/null || true)
@@ -10,8 +12,10 @@ elif [ -n "$OPENAI_API_KEY" ]; then EMBEDDING_FLAG='--embedding-model openai:tex
 else EMBEDDING_FLAG='--no-embedding'; echo 'No embedding API key — deferring embedding setup.'; fi
 if [ "$ALREADY_INITIALIZED" = true ]; then printf '1\n' | as_user gbrain init --supabase --url "$DATABASE_URL" --no-embedding || echo "  [warn] gbrain init migrations exited non-zero"
 else
+  touch "$INIT_PENDING"
   # shellcheck disable=SC2086
-  printf '1\n' | as_user gbrain init --supabase --url "$DATABASE_URL" $EMBEDDING_FLAG || echo "  [warn] gbrain init exited non-zero"
+  printf '1\n' | as_user gbrain init --supabase --url "$DATABASE_URL" --content-root "$BRAIN_DIR" $EMBEDDING_FLAG || { echo "[error] fresh brain initialization failed; inspect the error and $BRAIN_DIR. Existing content will not be deleted." >&2; exit 1; }
+  rm "$INIT_PENDING"
 fi
 CONFIG_FILE="$GBRAIN_DIR/config.json"
 if [ "$EMBEDDING_FLAG" != '--no-embedding' ]; then existing=$(cat "$CONFIG_FILE" 2>/dev/null || echo '{}'); printf %s "$existing" | jq --arg model "$EMBED_MODEL" --argjson dims "$EMBED_DIMS" 'del(.embedding_disabled) | .embedding_model = $model | .embedding_dimensions = $dims' > "$CONFIG_FILE.tmp" && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"; [ "$PUID" = 0 ] || chown "$PUID:$PGID" "$CONFIG_FILE"; fi

@@ -64,6 +64,9 @@ changes:
 | D3 | Container có `serve` làm PID 1; serve chết thì container thoát | `serve/finish` chỉ halt khi serve crash | `gbrain upgrade --restart-only` dừng serve; halt sẽ giết luôn tiến trình upgrade đang chạy trong container |
 | D4 | Watchdog mặc định kiểm tra mỗi 120 s | Mặc định 60 s | Cửa sổ 5 phút của `autopilot_launcher=external` (mục 5, điểm 5) |
 | D5 | Khởi chạy autopilot từ entrypoint, chờ 30 s tại chỗ trước khi chạy serve | Khởi chạy từ service `autopilot-watchdog`, không chặn khởi động serve | Watchdog chịu trách nhiệm relaunch; serve lên sớm hơn |
+| D6 | Init mới không chọn content root; classic tự cập nhật source path bằng SQL | Init database mới dùng `--content-root "$BRAIN_DIR"`; cả hai mode từ chối path hiện hữu khác, không tự di chuyển | Tương thích GBrain v0.60.889.0 và bảo vệ source hiện hữu |
+
+D6 áp dụng cho database mới và database đã có: init mới yêu cầu `BRAIN_DIR` rỗng, dừng khi init thất bại và giữ marker `$GBRAIN_DIR/.wrapper-init-pending` để chặn các bước sau và lần start tiếp theo, kể cả khi schema đã được tạo một phần. Operator phải kiểm tra và xử lý database, config và content trước khi xóa marker. Không xóa hoặc tự adopt dữ liệu có sẵn. Các thay đổi này không thay đổi supervisor, quyền uid đích hay `git_durability`. Kiểm thử riêng database mới managed/classic, restart, thư mục có dữ liệu và source hiện hữu khác path; xác nhận sync, bảo toàn dữ liệu và không tự cập nhật path.
 
 ## 2. Ánh xạ section của entrypoint.sh sang s6
 
