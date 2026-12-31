@@ -4,7 +4,7 @@ date: 2026-12-06
 status: draft-blocked-pending-upstream-and-pi-verification
 reviewed_on: 2026-12-06
 upstream:
-  gbrain_version: v0.60.809.0
+  gbrain_version: v0.60.889.0
 consumer: Pi agent via GBrain MCP resource gbrain://skills
 ---
 
@@ -52,7 +52,7 @@ Out of scope:
 
 1. The published set MUST be an explicit, reviewed allowlist. An absent or empty allowlist MUST NOT mean "copy all upstream skills".
 2. The initial allowlist MUST be recorded in a version-controlled, reviewable form before implementation. Each entry MUST identify its upstream source path and pinned source revision, or be marked operator-authored.
-3. Seed content MUST come from the reviewed GBrain `v0.60.809.0` source tree unless a different source revision is separately verified for the pinned binary. A later commit MUST NOT be assumed layout- or schema-compatible.
+3. Seed content MUST come from the reviewed GBrain `v0.60.889.0` source tree unless a different source revision is separately verified for the pinned binary. Another revision MUST NOT be assumed layout- or schema-compatible.
 4. Each allowlist entry MUST enumerate its exact relative file paths and pinned bytes; seeding MUST NOT use globs or recursively copy a source directory. Declared assets/dependencies MUST be reviewed and included only if the pinned GBrain publication model supports and authorizes them. The closure MUST be validated against the pinned version's inventory limits before any write: reject absolute paths, traversal, paths outside the pack, symlinks, hard links, excessive depth, and files/counts/total bytes over the verified limits. Record the verified limits used by implementation.
 5. Skill text is instruction content, not an authority grant. Reading a skill MUST NOT itself grant tools, operations, credentials, filesystem paths, package installation, spending, or script execution.
 
@@ -61,7 +61,7 @@ Out of scope:
 ### 4.2 Persistent ownership
 
 1. Canonical skill content MUST be associated with the persistent brain content source, not a disposable container-only directory.
-2. In the current Compose layout, `/data/brain` is the persistent source checkout. Shared-skill content root, manifest, and adoption flow MUST use the paths and schema supported by GBrain `v0.60.809.0`; do not assume that the checkout root itself is the shared-skill content root.
+2. In the current Compose layout, `/data/brain` is the persistent source checkout. Shared-skill content root, manifest, and adoption flow MUST use the paths and schema supported by GBrain `v0.60.889.0`; do not assume that the checkout root itself is the shared-skill content root.
 3. Operator-customized skill content MUST survive container restart, recreation, and image upgrade.
 4. Image-provided seed content MUST never overwrite an existing manifest, skill, or user file.
 5. Startup MUST NOT fetch skill content from the network.
@@ -91,7 +91,7 @@ Out of scope:
 7. Pi MUST use the qualified identity and immutable revision returned by the catalog for subsequent body/asset reads. Ambiguous unqualified skill names MUST NOT be used to select content.
 8. Authorization or policy denial MUST fail closed: Pi receives no body/assets it is not authorized to read.
 
-**Blocking verification gate:** Before implementation, verify against the deployed `v0.60.809.0` image that `mcp.publish_skills` exists, its remote default is `false`, and disabled/enabled behavior matches this specification. Record the command/output or disposable-runtime test evidence in the implementation change. Also verify the exact migration/adoption, policy, principal grants, resource URI payload, MCP surface configuration, and Pi resource-read implementation. Until then, this paragraph is a proposed contract based on upstream documentation, not verified runtime evidence.
+**Blocking verification gate:** Before implementation, confirm that the deployed image actually runs `v0.60.889.0` (Compose uses a published image tag), then verify against that image that `mcp.publish_skills` exists, its remote default is `false`, and disabled/enabled behavior matches this specification. Record the command/output or disposable-runtime test evidence in the implementation change. Also verify the exact migration/adoption, policy, principal grants, resource URI payload, MCP surface configuration, and Pi resource-read implementation. Until then, this paragraph is a proposed contract based on upstream documentation, not verified runtime evidence.
 
 ### 4.5 Pi read behavior
 
@@ -122,7 +122,8 @@ Seeding, if separately implemented, MUST remain an optional one-time initializat
 
 If a later implementation adds seeding or startup checks:
 
-- Keep changes limited to the image, entrypoint, Compose, and documentation boundaries of this repository.
+- Integrate startup changes with s6 under `rootfs/etc/cont-init.d/`, after brain repository initialization and before supervised services start; run brain content operations as the configured target uid/gid. Determine any additional source and publication ordering from the verified GBrain workflow.
+- Keep changes limited to the image, s6 rootfs, Compose, and documentation boundaries of this repository.
 - Do not put skill logic in upstream application code, which is not maintained locally.
 - Preserve existing brain data and current classic/managed sync semantics.
 - Document any new runtime variable, startup step, mount, or image/version change in `README.md` and `AGENTS.md` in the same change. Do not add `GBRAIN_SKILLS`.
@@ -190,20 +191,20 @@ Implementation conforms only when all applicable criteria pass against disposabl
 | Discovery failure diagnostic | Use an unsupported server, unavailable endpoint, and an unauthorized principal; separately return a successful empty catalog | Pi emits a non-secret diagnostic classified as unsupported, unavailable, or unauthorized for each failure, with sanitized server/resource context and no credentials or skill content; it emits no failure diagnostic for the successful empty catalog. |
 | Unsupported surface/server | Disable required surface or use older server fixture | No fabricated local fallback; clear unavailable state. |
 | Revision change/removal | Publish edit and tombstone using supported API | New revision/removal is reflected; stale reads handled correctly. |
-| Network isolation | Disable outbound network during startup | Seeding and startup behavior remain correct. |
+| Network isolation (optional seeding) | Disable outbound network for seed retrieval while keeping PostgreSQL and other required startup dependencies available | Seeding uses only local content and remains correct without network access. |
 
 ## 9. Implementation Gates
 
 Do not begin runtime implementation until these are resolved:
 
 1. **Optional seed set:** if image seeding is pursued, approve names, provenance, exact relative file closure, and required assets. Otherwise omit seeding from implementation.
-2. **Version/layout:** validate the GBrain `v0.60.809.0` content root, manifest, and adoption workflow; do not derive them from a later source commit.
+2. **Version/layout:** validate the GBrain `v0.60.889.0` content root, manifest, and adoption workflow; do not assume another source revision is compatible.
 3. **Publication procedure:** validate `mcp.publish_skills`, source policy, catalog projection, Pi principal grants, and required MCP surface against the pinned binary.
 4. **Pi behavior:** validate resource protocol, pagination, revision handling, and caching against the actual Pi MCP client.
 5. **Seed conflict policy:** only if seeding is implemented, select fresh-deployment default and fatal-versus-warning behavior for conflicts.
 6. **Verification environment:** use disposable PostgreSQL, content root, and independent Pi principals; never production `.config`, brain, or credentials.
 
-The proposed shared-skill resource and publication-gate behavior is described in the [pinned upstream shared-skills guide](https://github.com/garrytan/gbrain/blob/v0.60.809.0/docs/guides/shared-brain-skills.md), but it is not runtime-verified in this repository. No disposable-runtime evidence for the setting's existence, default, or resource behavior is recorded here. Any gate that cannot be verified against the deployed image/client must remain unsupported; do not fill gaps with assumptions from current upstream `master`.
+The proposed shared-skill resource and publication-gate behavior is described in the [upstream shared-skills guide for the current CI pin](https://github.com/garrytan/gbrain/blob/v0.60.889.0/docs/guides/shared-brain-skills.md), but it is not runtime-verified in this repository. No disposable-runtime evidence for the setting's existence, default, or resource behavior is recorded here. Any gate that cannot be verified against the deployed image/client must remain unsupported; do not fill gaps with assumptions from current upstream `master`.
 
 ## 10. Relationship to the Plan
 

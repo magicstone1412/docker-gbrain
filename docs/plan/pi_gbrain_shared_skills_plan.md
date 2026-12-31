@@ -9,10 +9,10 @@ Make a deliberately selected, customizable set of GBrain skills available to the
 - [ ] Verify the pinned GBrain version, seed candidates, manifest format, and shared-skills commands.
 - [ ] Review and select an explicit allowlist of skills and their ownership policy.
 - [ ] Verify source adoption, publication policy, MCP surface, and Pi authorization.
-- [ ] Define and implement the approved seed and deployment behavior without overwriting operator content.
+- [ ] If seeding is approved, define and implement it without overwriting operator content.
 - [ ] Document any runtime variables, startup changes, mounts, and image pins.
 - [ ] Test catalog discovery and revision-bound skill retrieval with disposable state.
-- [ ] Verify persistence, offline seeding, publication changes, and permission boundaries.
+- [ ] Verify persistence, publication changes, and permission boundaries; verify offline seeding if implemented.
 - [ ] Record versions, policy and grant configuration, and acceptance results.
 
 ## Architecture
@@ -56,23 +56,23 @@ Before enabling Pi access:
 - Confirm the MCP surface used by the deployment exposes shared-skill discovery. The upstream guide says the `starter` surface includes it while `verbs` does not; verify the actual deployed version and configuration.
 - Verify Pi reads the catalog and fetches relevant skill bodies by qualified identity and immutable revision, rather than using an unqualified name or stale local copy.
 
-## Entrypoint and Deployment Changes (Future Implementation)
+## s6 and Deployment Changes (Future Implementation)
 
 No runtime changes are part of this architecture document. If implementation is approved, keep startup behavior minimal:
 
 1. Seed only when explicitly enabled or when the deployment's documented first-run default enables it.
-2. Run after the persistent brain directory has been initialized and before the GBrain sync/server workflows need the content.
+2. Add an s6 initialization step under `rootfs/etc/cont-init.d/` after `30-git-repo` and before supervised services start. Run brain content operations as the configured target uid/gid; determine any additional ordering from the verified source and publication workflow.
 3. Copy only allowlisted seed files that are absent from the persistent brain root.
 4. Preserve all existing files and fail or warn clearly on incompatible manifests; never silently replace operator data.
 5. Avoid runtime network access for seed installation.
 
-Compose defaults and the entrypoint default must be documented separately, as is the existing repository convention. Any new variable, startup behavior, mount, or image pin must be documented in `README.md` and `AGENTS.md` in the same implementation change.
+Compose defaults and s6 runtime defaults must be documented separately, as is the existing repository convention. Any new variable, startup behavior, mount, or image pin must be documented in `README.md` and `AGENTS.md` in the same implementation change.
 
 ## Version and Compatibility Checks
 
 Before implementing:
 
-- Compare the current Dockerfile GBrain tag/build source with the requested upstream skills commit `2d2cab6cafe272f648c13aacaedc7d342329bd10`.
+- Verify the deployed image's actual GBrain version: CI currently pins `v0.60.889.0` in `GBRAIN_VERSION`, while Compose uses a published image tag and a direct Docker build defaults to resolving the latest tag. Compare the verified build source with the requested upstream skills commit `2d2cab6cafe272f648c13aacaedc7d342329bd10`.
 - Establish whether the current built `/app` contains a compatible `plugin/skills/` set and manifest. Do not assume `GBRAIN_VERSION` and the skills commit are equivalent.
 - Inspect the exact seed candidates, dependencies/assets, licensing/provenance, and manifest schema.
 - Confirm shared-skills migration/adoption and publication commands available in the pinned binary; upstream documentation can evolve independently of the image pin.
@@ -80,14 +80,15 @@ Before implementing:
 
 ## Acceptance Criteria
 
-- Only the explicit allowlist is seeded and published; unrelated upstream skills are absent from the catalog.
+- Only explicitly selected skills are published; if seeding is implemented, only the explicit allowlist is seeded. Unrelated upstream skills are absent from the catalog.
 - Existing user skill files and manifests survive container restart, recreation, and image upgrade unchanged.
-- A missing allowlisted seed can be initialized without network access at startup.
+- If seeding is implemented, a missing allowlisted seed can be initialized without network access for seed retrieval; PostgreSQL and other required startup dependencies remain available.
 - A customized skill persists in the brain volume and is visible to Pi at its published revision.
 - Pi can enumerate the authorized catalog and retrieve a selected skill body through `gbrain://skills`.
 - Removing or changing a skill follows GBrain's revision/publication rules; no direct filesystem change is mistaken for a committed shared-skill revision.
 - Skills do not implicitly expand Pi's MCP operations, credentials, or execution permissions.
 - Verification uses disposable state and records the exact image/source versions and policy/grant configuration.
+- Verify seed and publication behavior in both classic auto-commit/sync and managed refresh/sync modes without treating a Git change as a published revision.
 
 ## Out of Scope
 
