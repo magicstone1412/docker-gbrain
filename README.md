@@ -16,7 +16,7 @@ This repository contains the image build and the s6-overlay runtime. The checked
 ## Documentation
 
 - [Deployment guide (EN)](docs/en/deployment-guide.md) / [Deployment guide (VI)](docs/vi/deployment-guide.md) — build, run, embedding providers, runtime variables, classic vs managed modes, startup sequence, and security notes.
-- [Brain sync & recovery Q&A (EN)](docs/en/question-and-answer.md) / [Brain sync & recovery Q&A (VI)](docs/vi/question-and-answer.md) — what happens when the brain repo is committed from another machine, how `GBRAIN_REFRESH_UPSTREAM` fits in, and how to restore the brain from its Git repository after a failure.
+- [Brain sync & recovery operations note (EN)](docs/en/operation-note.md) / [Brain sync & recovery operations note (VI)](docs/vi/operation-note.md) — what happens when the brain repo is committed from another machine, how `GBRAIN_REFRESH_UPSTREAM` fits in, and how to restore the brain from its Git repository after a failure.
 - [Glossary (EN)](docs/en/glossary.md) / [Glossary (VI)](docs/vi/glossary.md) — short definitions of the durability, writer status, managed vs classic, and admin-state terms used in the guide and Q&A.
 
 ## Requirements
