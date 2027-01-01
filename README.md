@@ -38,7 +38,7 @@ docker build -t docker-gbrain .
 Build a specific upstream tag:
 
 ```sh
-docker build --build-arg GBRAIN_TAG=v0.60.889.0 -t docker-gbrain .
+docker build --build-arg GBRAIN_TAG=v0.60.896.0 -t docker-gbrain .
 ```
 
 For reproducible CI builds, pin `GBRAIN_VERSION` to the latest published stable [upstream release](https://github.com/garrytan/gbrain/releases/latest), not merely the highest Git tag. The GitHub Actions workflow builds and publishes `linux/amd64` and `linux/arm64` images to GHCR and Docker Hub.
